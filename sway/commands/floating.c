@@ -48,7 +48,8 @@ struct cmd_results *cmd_floating(int argc, char **argv) {
 	bool wants_floating =
 		parse_boolean(argv[0], container_is_floating(container));
 
-	container_set_floating(container, wants_floating);
+	container_set_floating(container,
+			wants_floating ? FLOATING_ENABLE : FLOATING_DISABLE);
 
 	// Floating containers in the scratchpad should be ignored
 	if (container->pending.workspace) {
