@@ -138,7 +138,6 @@ static void container_move_to_container_from_direction(
 			}
 			container->pending.width = container->pending.height = 0;
 			container->width_fraction = container->height_fraction = 0;
-			workspace_squash(destination->pending.workspace);
 		}
 		return;
 	}
@@ -151,7 +150,6 @@ static void container_move_to_container_from_direction(
 		container_insert_child(destination, container, index);
 		container->pending.width = container->pending.height = 0;
 		container->width_fraction = container->height_fraction = 0;
-		workspace_squash(destination->pending.workspace);
 		return;
 	}
 
@@ -199,13 +197,14 @@ static void container_move_to_workspace_from_direction(
 			move_dir);
 }
 
-static void container_move_to_workspace(struct sway_container *container,
+static bool container_move_to_workspace(struct sway_container *container,
 		struct sway_workspace *workspace) {
 	if (container->pending.workspace == workspace) {
-		return;
+		return false;
 	}
 	struct sway_workspace *old_workspace = container->pending.workspace;
-	if (container_is_floating(container)) {
+	bool floating = container_is_floating(container);
+	if (floating) {
 		struct sway_output *old_output = container->pending.workspace->output;
 		container_detach(container);
 		workspace_add_floating(workspace, container);
@@ -224,15 +223,16 @@ static void container_move_to_workspace(struct sway_container *container,
 		}
 	} else {
 		container_detach(container);
-		if (workspace_is_empty(workspace) && container->pending.children) {
+		if (workspace_is_empty(workspace) && container->pending.children &&
+				!container->explicit_split && container->marks->length == 0) {
 			workspace_unwrap_children(workspace, container);
 			container_reap_empty(container);
 		} else {
 			container->pending.width = container->pending.height = 0;
 			container->width_fraction = container->height_fraction = 0;
 			workspace_add_tiling(workspace, container);
+			container_update_representation(container);
 		}
-		container_update_representation(container);
 	}
 	if (container->view) {
 		ipc_event_window(container, "move");
@@ -240,18 +240,19 @@ static void container_move_to_workspace(struct sway_container *container,
 	workspace_detect_urgent(old_workspace);
 	workspace_detect_urgent(workspace);
 	workspace_focus_fullscreen(workspace);
+	return !floating;
 }
 
-static void container_move_to_container(struct sway_container *container,
+static bool container_move_to_container(struct sway_container *container,
 		struct sway_container *destination) {
 	if (container == destination
 			|| container_has_ancestor(destination, container)) {
-		return;
+		return false;
 	}
 	if (container_is_floating(container)
 			|| container_is_floating(destination)) {
-		container_move_to_workspace(container, destination->pending.workspace);
-		return;
+		return container_move_to_workspace(container,
+			destination->pending.workspace);
 	}
 	struct sway_workspace *old_workspace = container->pending.workspace;
 
@@ -277,6 +278,7 @@ static void container_move_to_container(struct sway_container *container,
 	if (old_workspace && old_workspace != destination->pending.workspace) {
 		workspace_detect_urgent(old_workspace);
 	}
+	return true;
 }
 
 static bool container_move_to_next_output(struct sway_container *container,
@@ -293,8 +295,7 @@ static bool container_move_to_next_output(struct sway_container *container,
 			container_move_to_workspace_from_direction(container, ws, move_dir);
 			return true;
 		case FULLSCREEN_WORKSPACE:
-			container_move_to_workspace(container, ws);
-			return true;
+			return container_move_to_workspace(container, ws);
 		case FULLSCREEN_GLOBAL:
 			return false;
 		}
@@ -304,7 +305,7 @@ static bool container_move_to_next_output(struct sway_container *container,
 
 // Returns true if moved
 static bool container_move_in_direction(struct sway_container *container,
-		enum wlr_direction move_dir) {
+		enum wlr_direction move_dir, struct sway_container_location *old_location) {
 	// If moving a fullscreen view, only consider outputs
 	switch (container->pending.fullscreen_mode) {
 	case FULLSCREEN_NONE:
@@ -339,6 +340,8 @@ static bool container_move_in_direction(struct sway_container *container,
 			if (!current->pending.parent) {
 				// No parallel parent, so we reorient the workspace
 				current = workspace_wrap_children(current->pending.workspace);
+				// Promotion will detach the container from the newly wrapped tree.
+				*old_location = container_capture_location(container);
 				current->pending.workspace->layout =
 					move_dir == WLR_DIRECTION_LEFT ||
 					move_dir == WLR_DIRECTION_RIGHT ?
@@ -398,7 +401,6 @@ static bool container_move_in_direction(struct sway_container *container,
 				ancestor->pending.workspace->output, move_dir);
 	} else {
 		// Container will be promoted
-		struct sway_container *old_parent = container->pending.parent;
 		if (ancestor->pending.parent) {
 			// Container will move in with its parent
 			container_insert_child(ancestor->pending.parent, container,
@@ -411,10 +413,6 @@ static bool container_move_in_direction(struct sway_container *container,
 		}
 		ancestor->pending.height = ancestor->pending.width = 0;
 		ancestor->height_fraction = ancestor->width_fraction = 0;
-		if (old_parent) {
-			container_reap_empty(old_parent);
-		}
-		workspace_squash(container->pending.workspace);
 		return true;
 	}
 }
@@ -446,8 +444,9 @@ static struct cmd_results *cmd_move_container(bool no_auto_back_and_forth,
 	}
 
 	struct sway_seat *seat = config->handler_context.seat;
-	struct sway_container *old_parent = container->pending.parent;
-	struct sway_workspace *old_ws = container->pending.workspace;
+	struct sway_container_location old_location =
+		container_capture_location(container);
+	struct sway_workspace *old_ws = old_location.workspace;
 	struct sway_output *old_output = old_ws ? old_ws->output : NULL;
 	struct sway_node *destination = NULL;
 
@@ -538,9 +537,22 @@ static struct cmd_results *cmd_move_container(bool no_auto_back_and_forth,
 		return cmd_results_new(CMD_INVALID, "%s", expected_syntax);
 	}
 
-	if (destination->type == N_CONTAINER &&
-			container_is_scratchpad_hidden(destination->sway_container)) {
-		return cmd_move_to_scratchpad();
+	bool hidden = container_is_scratchpad_hidden_or_child(container);
+	if (destination->type == N_CONTAINER) {
+		struct sway_container *target = destination->sway_container;
+		if (container_is_scratchpad_hidden(target)) {
+			return cmd_move_to_scratchpad();
+		}
+		// Tiled containers can join a hidden group. A floater needs a
+		// workspace, and showing a hidden source below makes it float.
+		if (!target->pending.workspace && (hidden || container_is_floating(container))) {
+			return cmd_results_new(CMD_FAILURE,
+				"Cannot move a floating container to a hidden scratchpad child");
+		}
+	}
+	if (hidden && !seat_get_focused_workspace(seat)) {
+		return cmd_results_new(CMD_FAILURE,
+			"Cannot show a scratchpad container without a focused workspace");
 	}
 
 	if (container_is_sticky_or_child(container) && old_output &&
@@ -554,31 +566,31 @@ static struct cmd_results *cmd_move_container(bool no_auto_back_and_forth,
 	if (new_output && old_output != new_output) {
 		new_output_last_ws = output_get_active_workspace(new_output);
 	}
-
-	// save focus, in case it needs to be restored
+	// Save the destination workspace before normalization can remove the target.
+	struct sway_workspace *dest_ws = NULL;
 	struct sway_node *focus = seat_get_focus(seat);
-
-	// move container
-	if (container_is_scratchpad_hidden_or_child(container)) {
+	if (hidden) {
 		container_detach(container);
 		root_scratchpad_show(container);
 	}
+	bool tiled_tree_changed = false;
 	switch (destination->type) {
 	case N_WORKSPACE:
-		container_move_to_workspace(container, destination->sway_workspace);
+		dest_ws = destination->sway_workspace;
+		tiled_tree_changed = container_move_to_workspace(container, dest_ws);
 		break;
-	case N_OUTPUT: {
-			struct sway_output *output = destination->sway_output;
-			struct sway_workspace *ws = output_get_active_workspace(output);
-			if (!sway_assert(ws, "Expected output to have a workspace")) {
-				return cmd_results_new(CMD_FAILURE,
-						"Expected output to have a workspace");
-			}
-			container_move_to_workspace(container, ws);
+	case N_OUTPUT:
+		dest_ws = output_get_active_workspace(destination->sway_output);
+		if (!sway_assert(dest_ws, "Expected output to have a workspace")) {
+			return cmd_results_new(CMD_FAILURE,
+				"Expected output to have a workspace");
 		}
+		tiled_tree_changed = container_move_to_workspace(container, dest_ws);
 		break;
 	case N_CONTAINER:
-		container_move_to_container(container, destination->sway_container);
+		dest_ws = destination->sway_container->pending.workspace;
+		tiled_tree_changed = container_move_to_container(container,
+			destination->sway_container);
 		break;
 	case N_ROOT:
 		break;
@@ -599,23 +611,39 @@ static struct cmd_results *cmd_move_container(bool no_auto_back_and_forth,
 		seat_set_raw_focus(seat, new_output_last_focus);
 	}
 
+	if (tiled_tree_changed) {
+		container_normalize_location(old_location);
+	}
+
 	// restore focus
-	if (focus == &container->node) {
+	if (focus == &container->node || (focus && focus->destroying)) {
 		focus = NULL;
-		if (old_parent) {
-			focus = seat_get_focus_inactive(seat, &old_parent->node);
+		// Normalization may also have destroyed the focused old ancestor.
+		// Destroyed nodes are not freed until the transaction completes, so
+		// it is safe to inspect the flag and choose a surviving fallback.
+		if (old_location.parent && !old_location.parent->node.destroying) {
+			focus = seat_get_focus_inactive(seat, &old_location.parent->node);
 		}
-		if (!focus && old_ws) {
+		if (!focus && old_ws && !old_ws->node.destroying) {
 			focus = seat_get_focus_inactive(seat, &old_ws->node);
+		}
+		// Both fallbacks can be destroying at once (the move emptied the old
+		// parent chain and the old workspace was destroyed with it). Upstream
+		// never called seat_set_focus(seat, NULL) here; keep that property by
+		// falling back to the most recently focused surviving node.
+		if (!focus) {
+			focus = seat_get_focus_inactive(seat, &root->node);
 		}
 	}
 	seat_set_focus(seat, focus);
 
 	// clean-up, destroying parents if the container was the last child
-	if (old_parent) {
-		container_reap_empty(old_parent);
-	} else if (old_ws) {
-		workspace_consider_destroy(old_ws);
+	if (!tiled_tree_changed) {
+		if (old_location.parent) {
+			container_reap_empty(old_location.parent);
+		} else if (old_ws && !old_ws->node.destroying) {
+			workspace_consider_destroy(old_ws);
+		}
 	}
 
 	// arrange windows
@@ -625,7 +653,9 @@ static struct cmd_results *cmd_move_container(bool no_auto_back_and_forth,
 		if (old_ws && !old_ws->node.destroying) {
 			arrange_workspace(old_ws);
 		}
-		arrange_node(node_get_parent(destination));
+		if (dest_ws && dest_ws != old_ws && !dest_ws->node.destroying) {
+			arrange_workspace(dest_ws);
+		}
 	}
 
 	return cmd_results_new(CMD_SUCCESS, NULL);
@@ -727,37 +757,36 @@ static struct cmd_results *cmd_move_in_direction(
 
 		return cmd_results_new(CMD_SUCCESS, NULL);
 	}
-	struct sway_workspace *old_ws = container->pending.workspace;
-	struct sway_container *old_parent = container->pending.parent;
+	struct sway_container_location old_location =
+		container_capture_location(container);
+	struct sway_workspace *old_ws = old_location.workspace;
 
-	if (!container_move_in_direction(container, direction)) {
+	if (!container_move_in_direction(container, direction, &old_location)) {
 		// Container didn't move
 		return cmd_results_new(CMD_SUCCESS, NULL);
 	}
 
-	// clean-up, destroying parents if the container was the last child
-	if (old_parent) {
-		container_reap_empty(old_parent);
-	} else if (old_ws) {
-		workspace_consider_destroy(old_ws);
-	}
-
+	// Normalization can hoist and destroy the group that just moved.
 	struct sway_workspace *new_ws = container->pending.workspace;
+	container_normalize_location(old_location);
 
 	if (root->fullscreen_global) {
 		arrange_root();
 	} else {
-		arrange_workspace(old_ws);
-		if (new_ws != old_ws) {
+		if (old_ws && !old_ws->node.destroying) {
+			arrange_workspace(old_ws);
+		}
+		if (new_ws != old_ws && !new_ws->node.destroying) {
 			arrange_workspace(new_ws);
 		}
 	}
 
-	if (container->view) {
-		ipc_event_window(container, "move");
+	if (!container->node.destroying) {
+		if (container->view) {
+			ipc_event_window(container, "move");
+		}
+		container_end_mouse_operation(container);
 	}
-
-	container_end_mouse_operation(container);
 
 	return cmd_results_new(CMD_SUCCESS, NULL);
 }

@@ -25,6 +25,9 @@ static struct cmd_results *do_split(int layout) {
 					"Cannot split a hidden scratchpad container");
 		}
 		container_split(con, layout);
+		if (con->pending.parent) {
+			con->pending.parent->explicit_split = true;
+		}
 	} else {
 		workspace_split(ws, layout);
 	}

@@ -118,7 +118,7 @@ void root_scratchpad_add_container(struct sway_container *con, struct sway_works
 
 	// When a tiled window is sent to scratchpad, center and resize it.
 	if (!container_is_floating(con)) {
-		container_set_floating(con, true);
+		container_set_floating(con, FLOATING_ENABLE);
 		container_floating_set_default_size(con);
 		container_floating_move_to_center(con);
 	}
@@ -133,7 +133,7 @@ void root_scratchpad_add_container(struct sway_container *con, struct sway_works
 	if (!ws) {
 		struct sway_seat *seat = input_manager_current_seat();
 		struct sway_node *new_focus = NULL;
-		if (parent) {
+		if (parent && !parent->node.destroying) {
 			arrange_container(parent);
 			new_focus = seat_get_focus_inactive(seat, &parent->node);
 		}
