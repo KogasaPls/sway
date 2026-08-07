@@ -355,8 +355,8 @@ static void finalize_move(struct sway_seat *seat) {
 	}
 
 	struct sway_container *con = e->con;
-	struct sway_container *old_parent = con->pending.parent;
-	struct sway_workspace *old_ws = con->pending.workspace;
+	struct sway_container_location old_location =
+		container_capture_location(con);
 	struct sway_node *target_node = e->target_node;
 	struct sway_workspace *new_ws = target_node->type == N_WORKSPACE ?
 		target_node->sway_workspace : target_node->sway_container->pending.workspace;
@@ -399,19 +399,21 @@ static void finalize_move(struct sway_seat *seat) {
 		// Target is a workspace which requires splitting
 		enum sway_container_layout new_layout = edge == WLR_EDGE_TOP ||
 			edge == WLR_EDGE_BOTTOM ? L_VERT : L_HORIZ;
-		workspace_split(new_ws, new_layout);
+		struct sway_container *middle = workspace_split(new_ws, new_layout);
 		workspace_insert_tiling(new_ws, con, after ? new_ws->tiling->length : 0);
+		// Dropping beside a single remaining tile wraps that tile too.
+		if (middle) {
+			container_normalize_from(middle, new_ws);
+		}
 	}
 
-	if (old_parent) {
-		container_reap_empty(old_parent);
-	}
+	container_normalize_location(old_location);
 
 	// This is a bit dirty, but we'll set the dimensions to that of a sibling.
 	// I don't think there's any other way to make it consistent without
 	// changing how we auto-size containers.
 	list_t *siblings = container_get_siblings(con);
-	if (siblings->length > 1) {
+	if (siblings && siblings->length > 1) {
 		int index = list_find(siblings, con);
 		struct sway_container *sibling = index == 0 ?
 			siblings->items[1] : siblings->items[index - 1];
@@ -421,8 +423,10 @@ static void finalize_move(struct sway_seat *seat) {
 		con->height_fraction = sibling->height_fraction;
 	}
 
-	arrange_workspace(old_ws);
-	if (new_ws != old_ws) {
+	if (old_location.workspace && !old_location.workspace->node.destroying) {
+		arrange_workspace(old_location.workspace);
+	}
+	if (new_ws != old_location.workspace) {
 		arrange_workspace(new_ws);
 	}
 
