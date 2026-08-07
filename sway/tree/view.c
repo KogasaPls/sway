@@ -894,7 +894,13 @@ void view_map(struct sway_view *view, struct wlr_surface *wlr_surface,
 			&view->foreign_destroy);
 
 	struct sway_container *container = view->container;
+	bool wants_floating = view->impl->wants_floating &&
+		view->impl->wants_floating(view);
 	if (target_sibling) {
+		if (!wants_floating &&
+				(target_sibling->view || target_sibling->pending.children->length == 1)) {
+			container_split_long_side(target_sibling);
+		}
 		container_add_sibling(target_sibling, container, 1);
 	} else if (ws) {
 		container = workspace_add_tiling(ws, container);
@@ -905,7 +911,7 @@ void view_map(struct sway_view *view, struct wlr_surface *wlr_surface,
 		view_update_csd_from_client(view, decoration);
 	}
 
-	if (view->impl->wants_floating && view->impl->wants_floating(view)) {
+	if (wants_floating) {
 		// Floating detaches the view from any default workspace layout wrapper.
 		container = view->container;
 		container->pending.border = config->floating_border;
