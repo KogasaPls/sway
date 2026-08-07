@@ -27,9 +27,12 @@ static struct cmd_results *do_split(int layout) {
 		container_split(con, layout);
 		if (con->pending.parent) {
 			con->pending.parent->explicit_split = true;
+		} else if (con->pending.workspace) {
+			con->pending.workspace->explicit_split = true;
 		}
 	} else {
 		workspace_split(ws, layout);
+		ws->explicit_split = true;
 	}
 
 	if (root->fullscreen_global) {
