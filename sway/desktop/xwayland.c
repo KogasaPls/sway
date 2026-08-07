@@ -53,6 +53,18 @@ static void unmanaged_handle_set_geometry(struct wl_listener *listener, void *da
 	wlr_scene_node_set_position(&surface->surface_scene->buffer->node, xsurface->x, xsurface->y);
 }
 
+static bool unmanaged_may_take_focus(struct sway_seat *seat,
+		struct wlr_xwayland_surface *xsurface) {
+	// No view is focused while an exclusive layer holds the keyboard.
+	if (seat->has_exclusive_layer && seat->focused_layer) {
+		return false;
+	}
+	struct sway_container *focus = seat_get_focused_container(seat);
+	return seat_is_input_allowed(seat, xsurface->surface) &&
+		(!focus || !focus->view ||
+			(xsurface->pid > 0 && focus->view->pid == xsurface->pid));
+}
+
 static void unmanaged_handle_map(struct wl_listener *listener, void *data) {
 	struct sway_xwayland_unmanaged *surface =
 		wl_container_of(listener, surface, map);
@@ -73,6 +85,9 @@ static void unmanaged_handle_map(struct wl_listener *listener, void *data) {
 
 	if (wlr_xwayland_surface_override_redirect_wants_focus(xsurface)) {
 		struct sway_seat *seat = input_manager_current_seat();
+		if (!unmanaged_may_take_focus(seat, xsurface)) {
+			return;
+		}
 		struct wlr_xwayland *xwayland = server.xwayland.wlr_xwayland;
 		wlr_xwayland_set_seat(xwayland, seat->wlr_seat);
 		seat_set_focus_surface(seat, xsurface->surface, false);
@@ -96,6 +111,7 @@ static void unmanaged_handle_unmap(struct wl_listener *listener, void *data) {
 		// This simply returns focus to the parent surface if there's one available.
 		// This seems to handle JetBrains issues.
 		if (xsurface->parent && xsurface->parent->surface
+				&& seat_is_input_allowed(seat, xsurface->parent->surface)
 				&& wlr_xwayland_surface_override_redirect_wants_focus(xsurface->parent)) {
 			seat_set_focus_surface(seat, xsurface->parent->surface, false);
 			return;
@@ -119,8 +135,7 @@ static void unmanaged_handle_request_activate(struct wl_listener *listener, void
 		return;
 	}
 	struct sway_seat *seat = input_manager_current_seat();
-	struct sway_container *focus = seat_get_focused_container(seat);
-	if (focus && focus->view && focus->view->pid != xsurface->pid) {
+	if (!unmanaged_may_take_focus(seat, xsurface)) {
 		return;
 	}
 
