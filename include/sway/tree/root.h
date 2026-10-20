@@ -68,6 +68,8 @@ struct sway_root {
 	struct sway_output *fallback_output;
 
 	struct sway_container *fullscreen_global;
+	// Global fullscreen container used by the last scene arrangement.
+	struct sway_container *current_fullscreen_global;
 
 	struct {
 		struct wl_signal new_node;
