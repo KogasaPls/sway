@@ -267,9 +267,49 @@ static bool output_can_tear(struct sway_output *output) {
 	return false;
 }
 
+// With adaptive sync every commit starts a refresh cycle, so a commit that
+// only moves the hardware cursor raises the refresh rate between content
+// frames. Content at 30 Hz or more carries the cursor with its own frames.
+#define CURSOR_FRAME_MAX_DELAY_NSEC (1000000000 / 30)
+
+static bool output_defer_cursor_frame(struct sway_output *output) {
+	if (output->wlr_output->adaptive_sync_status != WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED ||
+			wlr_scene_output_content_changed(output->scene_output)) {
+		return false;
+	}
+
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	int64_t elapsed_nsec =
+		(int64_t)(now.tv_sec - output->last_content_commit.tv_sec) * 1000000000 +
+		(now.tv_nsec - output->last_content_commit.tv_nsec);
+	if (elapsed_nsec >= CURSOR_FRAME_MAX_DELAY_NSEC) {
+		return false;
+	}
+
+	// Let new damage schedule a frame immediately. Pace callback-only clients
+	// at the nominal refresh interval until the cursor commit is due.
+	int refresh = output->wlr_output->refresh;
+	int delay_msec = refresh > 0 ? 1000000 / refresh : 16;
+	int remaining_msec = (CURSOR_FRAME_MAX_DELAY_NSEC - elapsed_nsec + 999999) / 1000000;
+	if (delay_msec > remaining_msec) {
+		delay_msec = remaining_msec;
+	}
+	output->waiting_for_content = true;
+	wl_event_source_timer_update(output->repaint_timer, delay_msec > 0 ? delay_msec : 1);
+	return true;
+}
+
 static int output_repaint_timer_handler(void *data) {
 	struct sway_output *output = data;
 
+	if (output->waiting_for_content) {
+		output->waiting_for_content = false;
+		if (output->wlr_output->enabled) {
+			wlr_output_schedule_frame(output->wlr_output);
+		}
+		return 0;
+	}
 	output->wlr_output->frame_pending = false;
 	if (!output->wlr_output->enabled) {
 		return 0;
@@ -282,9 +322,12 @@ static int output_repaint_timer_handler(void *data) {
 	};
 
 	struct wlr_scene_output *scene_output = output->scene_output;
-	if (!wlr_scene_output_needs_frame(scene_output)) {
+	if (!wlr_scene_output_needs_frame(scene_output) ||
+			output_defer_cursor_frame(output)) {
 		return 0;
 	}
+
+	bool content_changed = wlr_scene_output_content_changed(scene_output);
 
 	struct wlr_output_state pending;
 	wlr_output_state_init(&pending);
@@ -305,6 +348,8 @@ static int output_repaint_timer_handler(void *data) {
 
 	if (!wlr_output_commit_state(output->wlr_output, &pending)) {
 		sway_log(SWAY_ERROR, "Page-flip failed on output %s", output->wlr_output->name);
+	} else if (content_changed) {
+		clock_gettime(CLOCK_MONOTONIC, &output->last_content_commit);
 	}
 	wlr_output_state_finish(&pending);
 	return 0;
@@ -315,6 +360,15 @@ static void handle_frame(struct wl_listener *listener, void *user_data) {
 		wl_container_of(listener, output, frame);
 	if (!output->enabled || !output->wlr_output->enabled) {
 		return;
+	}
+	if (output->waiting_for_content) {
+		if (output->wlr_output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED &&
+				!wlr_scene_output_content_changed(output->scene_output)) {
+			// The timer will also deliver the next round of frame callbacks.
+			return;
+		}
+		wl_event_source_timer_update(output->repaint_timer, 0);
+		output->waiting_for_content = false;
 	}
 
 	// Compute predicted milliseconds until the next refresh. It's used for
