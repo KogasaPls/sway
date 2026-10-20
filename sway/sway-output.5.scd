@@ -163,6 +163,11 @@ must be separated by one space. For example:
 	adaptive sync can improve latency, but can cause flickering on some
 	hardware.
 
+	While adaptive sync is enabled, hardware cursor updates can share a refresh
+	with new content. If the previous content update was less than 1/30 of a
+	second ago, the compositor waits for new content or the end of that interval.
+	After a longer idle period the cursor updates immediately.
+
 *output* <name> render_bit_depth 6|8|10
 	Controls the maximum color channel bit depth at which frames are
 	rendered; the default is currently 8 bits per channel.
