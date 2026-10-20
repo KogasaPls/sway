@@ -73,7 +73,7 @@ struct output_config *new_output_config(const char *name) {
 	oc->transform = -1;
 	oc->subpixel = WL_OUTPUT_SUBPIXEL_UNKNOWN;
 	oc->max_render_time = -1;
-	oc->adaptive_sync = -1;
+	oc->adaptive_sync = ADAPTIVE_SYNC_UNSET;
 	oc->render_bit_depth = RENDER_BIT_DEPTH_DEFAULT;
 	oc->color_profile = COLOR_PROFILE_DEFAULT;
 	oc->color_transform = NULL;
@@ -123,9 +123,6 @@ static void supersede_output_config(struct output_config *dst, struct output_con
 	}
 	if (src->max_render_time != -1) {
 		dst->max_render_time = -1;
-	}
-	if (src->adaptive_sync != -1) {
-		dst->adaptive_sync = -1;
 	}
 	if (src->render_bit_depth != RENDER_BIT_DEPTH_DEFAULT) {
 		dst->render_bit_depth = RENDER_BIT_DEPTH_DEFAULT;
@@ -201,8 +198,11 @@ static void merge_output_config(struct output_config *dst, struct output_config 
 	if (src->max_render_time != -1) {
 		dst->max_render_time = src->max_render_time;
 	}
-	if (src->adaptive_sync != -1) {
+	// An unstored output-management head has no serial and applies last.
+	if (src->adaptive_sync != ADAPTIVE_SYNC_UNSET &&
+			(!src->adaptive_sync_serial || src->adaptive_sync_serial >= dst->adaptive_sync_serial)) {
 		dst->adaptive_sync = src->adaptive_sync;
+		dst->adaptive_sync_serial = src->adaptive_sync_serial;
 	}
 	if (src->render_bit_depth != RENDER_BIT_DEPTH_DEFAULT) {
 		dst->render_bit_depth = src->render_bit_depth;
@@ -242,6 +242,10 @@ void store_output_config(struct output_config *oc) {
 	bool merged = false;
 	bool wildcard = strcmp(oc->name, "*") == 0;
 	struct sway_output *output = wildcard ? NULL : all_output_by_name_or_id(oc->name);
+	// Keep the policy on a shared identifier when overriding one connector.
+	if (oc->adaptive_sync != ADAPTIVE_SYNC_UNSET) {
+		oc->adaptive_sync_serial = ++config->adaptive_sync_serial;
+	}
 
 	char id[128];
 	if (output) {
@@ -479,6 +483,20 @@ static bool output_config_is_disabling(struct output_config *oc) {
 	return oc && (!oc->enabled || oc->power == 0);
 }
 
+// Return whether this configuration keeps VRR enabled, for the fallback search.
+static bool queue_adaptive_sync(const struct output_config *oc, struct wlr_output *output,
+		struct wlr_output_state *state) {
+	if (oc && oc->adaptive_sync == ADAPTIVE_SYNC_AUTO) {
+		// Keep the current state. An optional transition belongs on a frame,
+		// where a rejected real flip can safely retry without losing the modeset.
+		state->committed &= ~WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED;
+		return output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED;
+	}
+	bool enabled = oc && oc->adaptive_sync == ADAPTIVE_SYNC_ON;
+	wlr_output_state_set_adaptive_sync_enabled(state, enabled);
+	return enabled;
+}
+
 static void queue_output_config(struct output_config *oc,
 		struct sway_output *output, struct wlr_output_state *pending) {
 	if (output == root->fallback_output) {
@@ -534,11 +552,7 @@ static void queue_output_config(struct output_config *oc,
 	}
 
 	if (wlr_output->adaptive_sync_supported) {
-		if (oc && oc->adaptive_sync != -1) {
-			wlr_output_state_set_adaptive_sync_enabled(pending, oc->adaptive_sync == 1);
-		} else {
-			wlr_output_state_set_adaptive_sync_enabled(pending, false);
-		}
+		queue_adaptive_sync(oc, wlr_output, pending);
 	}
 
 	enum render_bit_depth render_bit_depth = get_config_render_bit_depth(oc);
@@ -631,6 +645,26 @@ static struct wlr_color_transform *get_color_profile(struct wlr_output *output,
 	}
 }
 
+static void finalize_adaptive_sync(struct sway_output *output, const struct output_config *oc,
+		const struct wlr_output_state *applied) {
+	struct wlr_output *wlr_output = output->wlr_output;
+	output->adaptive_sync_auto = oc && oc->adaptive_sync == ADAPTIVE_SYNC_AUTO;
+	output->adaptive_sync_auto_rejected = false;
+	if (!output->adaptive_sync_auto || !wlr_output->enabled || !wlr_output->adaptive_sync_supported) {
+		return;
+	}
+	bool enabled = wlr_output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED;
+	if (enabled == output_auto_adaptive_sync_wanted(output)) {
+		return;
+	}
+	// If the search had to disable VRR to use this mode, keep that result.
+	if (applied->committed & WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED) {
+		output->adaptive_sync_auto_rejected = true;
+	} else {
+		wlr_output_schedule_frame(wlr_output);
+	}
+}
+
 static bool finalize_output_config(struct output_config *oc, struct sway_output *output,
 		const struct wlr_output_state *applied, const struct config_output_state *config_applied) {
 	if (output == root->fallback_output) {
@@ -638,6 +672,7 @@ static bool finalize_output_config(struct output_config *oc, struct sway_output 
 	}
 
 	struct wlr_output *wlr_output = output->wlr_output;
+	finalize_adaptive_sync(output, oc, applied);
 	if (oc && !oc->enabled) {
 		sway_log(SWAY_DEBUG, "Disabling output %s", oc->name);
 		if (output->enabled) {
@@ -700,11 +735,8 @@ static void output_update_position(struct sway_output *output) {
 	output->height = output_box.height;
 }
 
-// find_output_config_from_list returns a merged output_config containing all
-// stored configuration that applies to the specified output.
-static struct output_config *find_output_config_from_list(
-		struct output_config **configs, size_t configs_len,
-		struct sway_output *sway_output) {
+static struct output_config *resolve_output_config(struct sway_output *sway_output,
+		struct output_config **overrides, size_t overrides_len) {
 	const char *name = sway_output->wlr_output->name;
 	struct output_config *result = new_output_config(name);
 	if (result == NULL) {
@@ -717,14 +749,19 @@ static struct output_config *find_output_config_from_list(
 	// We take a new config and merge on top, in order, the wildcard config,
 	// output config by name, and output config by identifier to form the final
 	// config. If there are multiple matches, they are merged in order.
-	struct output_config *oc = NULL;
 	const char *names[] = {"*", name, id, NULL};
-	for (const char **name = &names[0]; *name; name++) {
-		for (size_t idx = 0; idx < configs_len; idx++) {
-			oc = configs[idx];
-			if (strcmp(oc->name, *name) == 0) {
+	for (const char **selector = names; *selector; selector++) {
+		for (int idx = 0; idx < config->output_configs->length; idx++) {
+			struct output_config *oc = config->output_configs->items[idx];
+			if (strcmp(oc->name, *selector) == 0) {
 				merge_output_config(result, oc);
 			}
+		}
+	}
+	// Test and apply each named manager head on top of the stored configuration.
+	for (size_t idx = 0; idx < overrides_len; idx++) {
+		if (strcmp(overrides[idx]->name, name) == 0) {
+			merge_output_config(result, overrides[idx]);
 		}
 	}
 
@@ -732,9 +769,7 @@ static struct output_config *find_output_config_from_list(
 }
 
 struct output_config *find_output_config(struct sway_output *sway_output) {
-	return find_output_config_from_list(
-			(struct output_config **)config->output_configs->items,
-			config->output_configs->length, sway_output);
+	return resolve_output_config(sway_output, NULL, 0);
 }
 
 static bool config_has_manual_mode(struct output_config *oc) {
@@ -840,11 +875,12 @@ static bool search_adaptive_sync(struct search_context *ctx, size_t output_idx) 
 		return search_finish(ctx, output_idx);
 	}
 
-	if (cfg->config && cfg->config->adaptive_sync == 1) {
-		wlr_output_state_set_adaptive_sync_enabled(state, true);
-		if (search_finish(ctx, output_idx)) {
-			return true;
-		}
+	bool enabled = queue_adaptive_sync(cfg->config, backend_state->output, state);
+	if (search_finish(ctx, output_idx)) {
+		return true;
+	}
+	if (!enabled) {
+		return false;
 	}
 
 	wlr_output_state_set_adaptive_sync_enabled(state, false);
@@ -1040,7 +1076,8 @@ static bool apply_resolved_output_configs(struct matched_output_config *configs,
 	}
 
 	if (test_only) {
-		// The swapchain manager already did a test for us
+		// The initial configuration or a fallback passed the backend test.
+		ok = true;
 		goto out;
 	}
 
@@ -1056,7 +1093,8 @@ static bool apply_resolved_output_configs(struct matched_output_config *configs,
 		};
 		struct wlr_scene_output *scene_output = cfg->output->scene_output;
 		struct wlr_output_state *state = &backend_state->base;
-		if (!wlr_scene_output_build_state(scene_output, state, &opts)) {
+		ok = wlr_scene_output_build_state(scene_output, state, &opts);
+		if (!ok) {
 			sway_log(SWAY_ERROR, "Building output state for '%s' failed",
 				backend_state->output->name);
 			goto out;
@@ -1104,6 +1142,9 @@ out:
 	}
 	free(states);
 	free(config_states);
+	if (test_only) {
+		return ok;
+	}
 
 	// Reconfigure all devices, since input config may have been applied before
 	// this output came online, and some config items (like map_to_output) are
@@ -1121,7 +1162,7 @@ out:
 	return ok;
 }
 
-bool apply_output_configs(struct output_config **ocs, size_t ocs_len,
+bool apply_output_configs(struct output_config **overrides, size_t overrides_len,
 		bool test_only, bool degrade_to_off) {
 	size_t configs_len = wl_list_length(&root->all_outputs);
 	struct matched_output_config *configs = calloc(configs_len, sizeof(*configs));
@@ -1129,6 +1170,7 @@ bool apply_output_configs(struct output_config **ocs, size_t ocs_len,
 		return false;
 	}
 
+	bool ok = false;
 	int config_idx = 0;
 	struct sway_output *sway_output;
 	wl_list_for_each(sway_output, &root->all_outputs, link) {
@@ -1139,11 +1181,15 @@ bool apply_output_configs(struct output_config **ocs, size_t ocs_len,
 
 		struct matched_output_config *config = &configs[config_idx++];
 		config->output = sway_output;
-		config->config = find_output_config_from_list(ocs, ocs_len, sway_output);
+		config->config = resolve_output_config(sway_output, overrides, overrides_len);
+		if (!config->config) {
+			goto out;
+		}
 	}
 
 	sort_output_configs_by_priority(configs, configs_len);
-	bool ok = apply_resolved_output_configs(configs, configs_len, test_only, degrade_to_off);
+	ok = apply_resolved_output_configs(configs, configs_len, test_only, degrade_to_off);
+out:
 	for (size_t idx = 0; idx < configs_len; idx++) {
 		struct matched_output_config *cfg = &configs[idx];
 		free_output_config(cfg->config);
@@ -1153,8 +1199,7 @@ bool apply_output_configs(struct output_config **ocs, size_t ocs_len,
 }
 
 void apply_stored_output_configs(void) {
-	apply_output_configs((struct output_config **)config->output_configs->items,
-			config->output_configs->length, false, true);
+	apply_output_configs(NULL, 0, false, true);
 }
 
 void free_output_config(struct output_config *oc) {

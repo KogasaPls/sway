@@ -250,21 +250,75 @@ void output_configure_scene(struct sway_output *output,
 	}
 }
 
-static bool output_can_tear(struct sway_output *output) {
+static struct sway_view *output_fullscreen_view(struct sway_output *output) {
 	struct sway_workspace *workspace = output->current.active_workspace;
 	if (!workspace) {
-		return false;
+		return NULL;
 	}
 
 	struct sway_container *fullscreen_con = root->fullscreen_global;
 	if (!fullscreen_con) {
 		fullscreen_con = workspace->current.fullscreen;
 	}
-	if (fullscreen_con && fullscreen_con->view) {
-		return (output->allow_tearing && view_can_tear(fullscreen_con->view));
+	return fullscreen_con ? fullscreen_con->view : NULL;
+}
+
+bool output_auto_adaptive_sync_wanted(struct sway_output *output) {
+	return !server.session_lock.lock && output_fullscreen_view(output) != NULL;
+}
+
+static bool output_can_tear(struct sway_output *output) {
+	struct sway_view *view = output_fullscreen_view(output);
+	return view && output->allow_tearing && view_can_tear(view);
+}
+
+static bool output_page_flip(struct sway_output *output, struct wlr_output_state *pending) {
+	struct wlr_output *wlr_output = output->wlr_output;
+	pending->tearing_page_flip = output_can_tear(output);
+	if (pending->tearing_page_flip && !wlr_output_test_state(wlr_output, pending)) {
+		sway_log(SWAY_DEBUG, "Output test failed on '%s', retrying without tearing page-flip",
+			wlr_output->name);
+		pending->tearing_page_flip = false;
+	}
+	enum wlr_output_adaptive_sync_status previous_status = wlr_output->adaptive_sync_status;
+	bool committed = wlr_output_commit_state(wlr_output, pending);
+	if (wlr_output->adaptive_sync_status != previous_status) {
+		// Publish the new head and invalidate older output-manager requests.
+		update_output_manager_config(output->server);
+	}
+	return committed;
+}
+
+static bool output_commit_frame(struct sway_output *output, struct wlr_output_state *pending) {
+	struct wlr_output *wlr_output = output->wlr_output;
+	if (!output->adaptive_sync_auto || !wlr_output->adaptive_sync_supported) {
+		return output_page_flip(output, pending);
 	}
 
-	return false;
+	bool enabled = wlr_output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED;
+	bool wanted = output_auto_adaptive_sync_wanted(output);
+	if (enabled == wanted) {
+		output->adaptive_sync_auto_rejected = false;
+	}
+	if (enabled == wanted || output->adaptive_sync_auto_rejected) {
+		return output_page_flip(output, pending);
+	}
+
+	wlr_output_state_set_adaptive_sync_enabled(pending, wanted);
+	if (wlr_output_test_state(wlr_output, pending) && output_page_flip(output, pending)) {
+		return true;
+	}
+
+	// A backend can accept a test and still fail the real flip. Keep the
+	// scene buffer, and only blame VRR if the frame succeeds without it.
+	pending->committed &= ~WLR_OUTPUT_STATE_ADAPTIVE_SYNC_ENABLED;
+	if (!output_page_flip(output, pending)) {
+		return false;
+	}
+	sway_log(SWAY_DEBUG, "Output '%s' rejected adaptive sync %s",
+		wlr_output->name, wanted ? "on" : "off");
+	output->adaptive_sync_auto_rejected = true;
+	return true;
 }
 
 // With adaptive sync every commit starts a refresh cycle, so a commit that
@@ -336,17 +390,7 @@ static int output_repaint_timer_handler(void *data) {
 		return 0;
 	}
 
-	if (output_can_tear(output)) {
-		pending.tearing_page_flip = true;
-
-		if (!wlr_output_test_state(output->wlr_output, &pending)) {
-			sway_log(SWAY_DEBUG, "Output test failed on '%s', retrying without tearing page-flip",
-				output->wlr_output->name);
-			pending.tearing_page_flip = false;
-		}
-	}
-
-	if (!wlr_output_commit_state(output->wlr_output, &pending)) {
+	if (!output_commit_frame(output, &pending)) {
 		sway_log(SWAY_ERROR, "Page-flip failed on output %s", output->wlr_output->name);
 	} else if (content_changed) {
 		clock_gettime(CLOCK_MONOTONIC, &output->last_content_commit);
@@ -681,25 +725,27 @@ static struct output_config *output_config_for_config_head(
 	oc->y = config_head->state.y;
 	oc->transform = config_head->state.transform;
 	oc->scale = config_head->state.scale;
-	oc->adaptive_sync = config_head->state.adaptive_sync_enabled;
+	// wlroots copies the published head into each request. In auto mode
+	// an unchanged value is indistinguishable from an omitted setting.
+	struct sway_output *output = output_from_wlr_output(config_head->state.output);
+	bool enabled = output->wlr_output->adaptive_sync_status == WLR_OUTPUT_ADAPTIVE_SYNC_ENABLED;
+	if (!output->adaptive_sync_auto || config_head->state.adaptive_sync_enabled != enabled) {
+		oc->adaptive_sync = config_head->state.adaptive_sync_enabled ?
+			ADAPTIVE_SYNC_ON : ADAPTIVE_SYNC_OFF;
+	}
 	return oc;
 }
 
 static void output_manager_apply(struct sway_server *server,
 		struct wlr_output_configuration_v1 *cfg, bool test_only) {
 	bool ok = false;
-	size_t configs_len = config->output_configs->length + wl_list_length(&cfg->heads);
+	size_t configs_len = wl_list_length(&cfg->heads);
 	struct output_config **configs = calloc(configs_len, sizeof(*configs));
 	if (!configs) {
 		sway_log(SWAY_ERROR, "Allocation failed");
 		goto error;
 	}
-	size_t start_new_configs = config->output_configs->length;
-	for (size_t idx = 0; idx < start_new_configs; idx++) {
-		configs[idx] = config->output_configs->items[idx];
-	}
-
-	size_t config_idx = start_new_configs;
+	size_t config_idx = 0;
 	struct wlr_output_configuration_head_v1 *config_head;
 	wl_list_for_each(config_head, &cfg->heads, link) {
 		// Generate the configuration and store it as a temporary
@@ -718,7 +764,7 @@ static void output_manager_apply(struct sway_server *server,
 	ok = apply_output_configs(configs, configs_len, test_only, false);
 
 error_config:
-	for (size_t idx = start_new_configs; idx < configs_len; idx++) {
+	for (size_t idx = 0; idx < config_idx; idx++) {
 		struct output_config *cfg = configs[idx];
 		if (!test_only && ok) {
 			store_output_config(cfg);
@@ -731,7 +777,7 @@ error_config:
 error:
 	if (ok) {
 		wlr_output_configuration_v1_send_succeeded(cfg);
-		if (server->delayed_modeset != NULL) {
+		if (!test_only && server->delayed_modeset != NULL) {
 			wl_event_source_remove(server->delayed_modeset);
 			server->delayed_modeset = NULL;
 		}
