@@ -261,6 +261,13 @@ enum scale_filter_mode {
 	SCALE_FILTER_SMART,
 };
 
+enum adaptive_sync_mode {
+	ADAPTIVE_SYNC_UNSET = -1,
+	ADAPTIVE_SYNC_OFF,
+	ADAPTIVE_SYNC_ON,
+	ADAPTIVE_SYNC_AUTO, // enabled while a fullscreen view is on the output
+};
+
 enum render_bit_depth {
 	RENDER_BIT_DEPTH_DEFAULT, // the default is currently 8 for SDR, 10 for HDR
 	RENDER_BIT_DEPTH_6,
@@ -293,7 +300,8 @@ struct output_config {
 	int32_t transform;
 	enum wl_output_subpixel subpixel;
 	int max_render_time; // In milliseconds
-	int adaptive_sync;
+	enum adaptive_sync_mode adaptive_sync;
+	uint64_t adaptive_sync_serial;
 	enum render_bit_depth render_bit_depth;
 	enum color_profile color_profile;
 	struct wlr_color_transform *color_transform;
@@ -499,6 +507,7 @@ struct sway_config {
 	list_t *cmd_queue;
 	list_t *workspace_configs;
 	list_t *output_configs;
+	uint64_t adaptive_sync_serial;
 	list_t *input_configs;
 	list_t *input_type_configs;
 	list_t *seat_configs;
@@ -694,7 +703,7 @@ const char *sway_output_scale_filter_to_string(enum scale_filter_mode scale_filt
 
 struct output_config *new_output_config(const char *name);
 
-bool apply_output_configs(struct output_config **ocs, size_t ocs_len,
+bool apply_output_configs(struct output_config **overrides, size_t overrides_len,
 		bool test_only, bool degrade_to_off);
 
 void apply_stored_output_configs(void);
@@ -704,7 +713,9 @@ void apply_stored_output_configs(void);
  * three different config types, in order of precedence: Identifier, name and
  * wildcard. When storing a config type of lower precedence, assume that the
  * user wants the config to take immediate effect by superseding (clearing) the
- * same values from higher presedence configuration.
+ * same values from higher precedence configuration. Adaptive sync uses the
+ * most recent matching policy so a connector change preserves a shared
+ * identifier's policy on other outputs.
  */
 void store_output_config(struct output_config *oc);
 
