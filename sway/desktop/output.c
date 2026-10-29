@@ -263,8 +263,13 @@ static struct sway_view *output_fullscreen_view(struct sway_output *output) {
 	return fullscreen_con ? fullscreen_con->view : NULL;
 }
 
+struct sway_view *output_auto_adaptive_sync_view(struct sway_output *output) {
+	return server.session_lock.lock ? NULL : output_fullscreen_view(output);
+}
+
 bool output_auto_adaptive_sync_wanted(struct sway_output *output) {
-	return !server.session_lock.lock && output_fullscreen_view(output) != NULL;
+	struct sway_view *view = output_auto_adaptive_sync_view(output);
+	return view && view->allow_adaptive_sync;
 }
 
 static bool output_can_tear(struct sway_output *output) {
