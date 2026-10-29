@@ -976,6 +976,7 @@ void view_unmap(struct sway_view *view) {
 	wl_signal_emit_mutable(&view->events.unmap, view);
 
 	view->executed_criteria->length = 0;
+	view->allow_adaptive_sync = false;
 
 	if (view->urgent_timer) {
 		wl_event_source_remove(view->urgent_timer);
