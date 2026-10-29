@@ -123,6 +123,8 @@ void output_disable(struct sway_output *output);
 
 struct sway_workspace *output_get_active_workspace(struct sway_output *output);
 
+struct sway_view *output_auto_adaptive_sync_view(struct sway_output *output);
+
 bool output_auto_adaptive_sync_wanted(struct sway_output *output);
 
 void output_for_each_workspace(struct sway_output *output,
