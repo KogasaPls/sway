@@ -264,8 +264,25 @@ static struct sway_view *output_fullscreen_view(struct sway_output *output) {
 	return fullscreen_con ? fullscreen_con->view : NULL;
 }
 
+static struct sway_view *output_auto_adaptive_sync_view(struct sway_output *output) {
+	return server.session_lock.lock ? NULL : output_fullscreen_view(output);
+}
+
+void output_update_adaptive_sync(struct sway_view *view) {
+	// Wake each output showing this fullscreen view, even for static content.
+	for (int i = 0; i < root->outputs->length; ++i) {
+		struct sway_output *output = root->outputs->items[i];
+		if (output->adaptive_sync_auto && output->wlr_output->adaptive_sync_supported &&
+				output_auto_adaptive_sync_view(output) == view) {
+			output->adaptive_sync_auto_rejected = false;
+			wlr_output_schedule_frame(output->wlr_output);
+		}
+	}
+}
+
 bool output_auto_adaptive_sync_wanted(struct sway_output *output) {
-	return !server.session_lock.lock && output_fullscreen_view(output) != NULL;
+	struct sway_view *view = output_auto_adaptive_sync_view(output);
+	return view && view->allow_adaptive_sync;
 }
 
 static bool output_can_tear(struct sway_output *output) {
