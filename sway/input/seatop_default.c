@@ -593,6 +593,11 @@ static void check_focus_follows_mouse(struct sway_seat *seat,
 		// But if focus_follows_mouse is "always", we do.
 		if (hovered_node != e->previous_node ||
 				config->focus_follows_mouse == FOLLOWS_ALWAYS) {
+			// Crossing to another view must not interrupt the focused layer.
+			if (seat->has_exclusive_layer && seat->focused_layer &&
+					hovered_node != seat_get_focus_inactive(seat, &root->node)) {
+				return;
+			}
 			seat_set_focus(seat, hovered_node);
 			transaction_commit_dirty();
 		}
