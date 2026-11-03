@@ -594,7 +594,7 @@ static void check_focus_follows_mouse(struct sway_seat *seat,
 		if (hovered_node != e->previous_node ||
 				config->focus_follows_mouse == FOLLOWS_ALWAYS) {
 			// Crossing to another view must not interrupt the focused layer.
-			if (seat->has_exclusive_layer && seat->focused_layer &&
+			if (seat_has_exclusive_layer(seat) &&
 					hovered_node != seat_get_focus_inactive(seat, &root->node)) {
 				return;
 			}
