@@ -128,7 +128,6 @@ void arrange_layers(struct sway_output *output) {
 	struct wlr_layer_surface_v1 *topmost = topmost_exclusive_layer(output);
 	struct sway_seat *seat;
 	wl_list_for_each(seat, &server.input->seats, link) {
-		seat->has_exclusive_layer = false;
 		if (topmost != NULL) {
 			seat_set_focus_layer(seat, topmost);
 		} else if (seat->focused_layer &&
@@ -315,7 +314,6 @@ static void handle_unmap(struct wl_listener *listener, void *data) {
 	struct sway_seat *seat;
 	wl_list_for_each(seat, &server.input->seats, link) {
 		if (seat->focused_layer == layer) {
-			seat->has_exclusive_layer = false;
 			seat_set_focus_layer(seat, next);
 		}
 	}
