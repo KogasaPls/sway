@@ -41,6 +41,10 @@ struct sway_output;
 struct wlr_layer_surface_v1 *toplevel_layer_surface_from_surface(
 		struct wlr_surface *surface);
 
+/* Update layer geometry and the space available to workspaces. */
+void arrange_layer_surfaces(struct sway_output *output);
+
+/* Also choose the topmost layer eligible for keyboard focus. */
 void arrange_layers(struct sway_output *output);
 
 void destroy_layers(struct sway_output *output);

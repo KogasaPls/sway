@@ -1087,7 +1087,7 @@ static bool apply_resolved_output_configs(struct matched_output_config *configs,
 	for (size_t idx = 0; idx < configs_len; idx++) {
 		struct matched_output_config *cfg = &configs[idx];
 		output_update_position(cfg->output);
-		arrange_layers(cfg->output);
+		arrange_layer_surfaces(cfg->output);
 	}
 
 	arrange_root();
