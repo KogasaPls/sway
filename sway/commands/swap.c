@@ -2,6 +2,7 @@
 #include "config.h"
 #include "log.h"
 #include "sway/commands.h"
+#include "sway/input/seat.h"
 #include "sway/output.h"
 #include "sway/tree/arrange.h"
 #include "sway/tree/container.h"
@@ -80,6 +81,19 @@ struct cmd_results *cmd_swap(int argc, char **argv) {
 			|| container_has_ancestor(other, current)) {
 		error = cmd_results_new(CMD_FAILURE,
 				"Cannot swap ancestor and descendant");
+	} else if ((container_is_scratchpad_hidden_or_child(current)
+				&& !container_is_scratchpad_hidden(current))
+			|| (container_is_scratchpad_hidden_or_child(other)
+				&& !container_is_scratchpad_hidden(other))) {
+		error = cmd_results_new(CMD_FAILURE,
+			"Cannot swap with a child of a hidden scratchpad container");
+	} else if ((container_is_scratchpad_hidden(current) ||
+			container_is_scratchpad_hidden(other)) &&
+			!seat_get_focused_workspace(config->handler_context.seat)) {
+		// root_scratchpad_show() needs a workspace before either swap
+		// operand can be removed from the scratchpad.
+		error = cmd_results_new(CMD_FAILURE,
+			"Cannot swap a hidden scratchpad container without a focused workspace");
 	}
 
 	free(value);
