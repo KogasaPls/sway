@@ -150,9 +150,6 @@ static void update_layer_focus(struct sway_output *output,
 				focused->current.layer > next->current.layer)) {
 			continue;
 		}
-		if (changed && changed == focused) {
-			seat->has_exclusive_layer = false;
-		}
 		if (next || (focused && focused->current.keyboard_interactive ==
 				ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE)) {
 			seat_set_focus_layer(seat, next);
@@ -322,7 +319,6 @@ static void handle_unmap(struct wl_listener *listener, void *data) {
 	struct sway_seat *seat;
 	wl_list_for_each(seat, &server.input->seats, link) {
 		if (seat->focused_layer == layer) {
-			seat->has_exclusive_layer = false;
 			seat_set_focus_layer(seat, next);
 		}
 	}
