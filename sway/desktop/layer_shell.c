@@ -76,7 +76,7 @@ static void arrange_surface(struct sway_output *output, const struct wlr_box *fu
 	}
 }
 
-void arrange_layers(struct sway_output *output) {
+void arrange_layer_surfaces(struct sway_output *output) {
 	struct wlr_box usable_area = { 0 };
 	wlr_output_effective_resolution(output->wlr_output,
 			&usable_area.width, &usable_area.height);
@@ -99,15 +99,15 @@ void arrange_layers(struct sway_output *output) {
 	} else {
 		arrange_popups(root->layers.popup);
 	}
+}
 
-	// Find topmost keyboard interactive layer, if such a layer exists
+static struct wlr_layer_surface_v1 *topmost_exclusive_layer(struct sway_output *output) {
 	struct wlr_scene_tree *layers_above_shell[] = {
 		output->layers.shell_overlay,
 		output->layers.shell_top,
 	};
 	size_t nlayers = sizeof(layers_above_shell) / sizeof(layers_above_shell[0]);
 	struct wlr_scene_node *node;
-	struct sway_layer_surface *topmost = NULL;
 	for (size_t i = 0; i < nlayers; ++i) {
 		wl_list_for_each_reverse(node,
 				&layers_above_shell[i]->children, link) {
@@ -116,20 +116,21 @@ void arrange_layers(struct sway_output *output) {
 			if (surface && surface->layer_surface->current.keyboard_interactive
 					== ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE &&
 					surface->layer_surface->surface->mapped) {
-				topmost = surface;
-				break;
+				return surface->layer_surface;
 			}
 		}
-		if (topmost != NULL) {
-			break;
-		}
 	}
+	return NULL;
+}
 
+void arrange_layers(struct sway_output *output) {
+	arrange_layer_surfaces(output);
+	struct wlr_layer_surface_v1 *topmost = topmost_exclusive_layer(output);
 	struct sway_seat *seat;
 	wl_list_for_each(seat, &server.input->seats, link) {
 		seat->has_exclusive_layer = false;
 		if (topmost != NULL) {
-			seat_set_focus_layer(seat, topmost->layer_surface);
+			seat_set_focus_layer(seat, topmost);
 		} else if (seat->focused_layer &&
 				seat->focused_layer->current.keyboard_interactive
 					== ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
@@ -189,7 +190,7 @@ static struct sway_layer_surface *sway_layer_surface_create(
 	return surface;
 }
 
-static struct sway_layer_surface *find_mapped_layer_by_client(
+static struct wlr_layer_surface_v1 *find_mapped_exclusive_layer_by_client(
 		struct wl_client *client, struct sway_output *ignore_output) {
 	for (int i = 0; i < root->outputs->length; ++i) {
 		struct sway_output *output = root->outputs->items[i];
@@ -208,8 +209,10 @@ static struct sway_layer_surface *find_mapped_layer_by_client(
 			struct wlr_layer_surface_v1 *layer_surface = surface->layer_surface;
 			struct wl_resource *resource = layer_surface->resource;
 			if (wl_resource_get_client(resource) == client
+					&& layer_surface->current.keyboard_interactive ==
+						ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
 					&& layer_surface->surface->mapped) {
-				return surface;
+				return layer_surface;
 			}
 		}
 	}
@@ -224,21 +227,9 @@ static void handle_node_destroy(struct wl_listener *listener, void *data) {
 	// we will try to reflow still considering the destroyed node.
 	scene_descriptor_destroy(&layer->tree->node, SWAY_SCENE_DESC_LAYER_SHELL);
 
-	// Determine if this layer is being used by an exclusive client. If it is,
-	// try and find another layer owned by this client to pass focus to.
-	struct sway_seat *seat = input_manager_get_default_seat();
-	struct wl_client *client =
-		wl_resource_get_client(layer->layer_surface->resource);
-	if (!server.session_lock.lock) {
-		struct sway_layer_surface *consider_layer =
-			find_mapped_layer_by_client(client, layer->output);
-		if (consider_layer) {
-			seat_set_focus_layer(seat, consider_layer->layer_surface);
-		}
-	}
-
 	if (layer->output) {
-		arrange_layers(layer->output);
+		// Unmap already handled the seats which lost their focused surface.
+		arrange_layer_surfaces(layer->output);
 		transaction_commit_dirty();
 	}
 
@@ -271,7 +262,13 @@ static void handle_surface_commit(struct wl_listener *listener, void *data) {
 
 	if (layer_surface->initial_commit || committed || layer_surface->surface->mapped != surface->mapped) {
 		surface->mapped = layer_surface->surface->mapped;
-		arrange_layers(surface->output);
+		uint32_t focus_changes = WLR_LAYER_SURFACE_V1_STATE_KEYBOARD_INTERACTIVITY |
+			WLR_LAYER_SURFACE_V1_STATE_LAYER;
+		if (surface->mapped && (committed & focus_changes)) {
+			arrange_layers(surface->output);
+		} else {
+			arrange_layer_surfaces(surface->output);
+		}
 		transaction_commit_dirty();
 		cursor_rebase_all();
 	}
@@ -303,10 +300,23 @@ static void handle_map(struct wl_listener *listener, void *data) {
 static void handle_unmap(struct wl_listener *listener, void *data) {
 	struct sway_layer_surface *surface = wl_container_of(
 			listener, surface, unmap);
+	struct wlr_layer_surface_v1 *layer = surface->layer_surface;
+	struct wlr_layer_surface_v1 *next = NULL;
+	if (!server.session_lock.lock) {
+		if (layer->current.keyboard_interactive ==
+				ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
+			next = find_mapped_exclusive_layer_by_client(
+				wl_resource_get_client(layer->resource), surface->output);
+		}
+		if (!next && surface->output) {
+			next = topmost_exclusive_layer(surface->output);
+		}
+	}
 	struct sway_seat *seat;
 	wl_list_for_each(seat, &server.input->seats, link) {
-		if (seat->focused_layer == surface->layer_surface) {
-			seat_set_focus_layer(seat, NULL);
+		if (seat->focused_layer == layer) {
+			seat->has_exclusive_layer = false;
+			seat_set_focus_layer(seat, next);
 		}
 	}
 
