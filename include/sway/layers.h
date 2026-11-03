@@ -6,13 +6,13 @@
 #include "sway/tree/view.h"
 
 struct sway_layer_surface {
-	struct wl_listener map;
 	struct wl_listener unmap;
 	struct wl_listener surface_commit;
 	struct wl_listener node_destroy;
 	struct wl_listener new_popup;
 
 	bool mapped;
+	enum zwlr_layer_surface_v1_keyboard_interactivity keyboard_interactive;
 
 	struct wlr_scene_tree *popups;
 	struct sway_popup_desc desc;
@@ -41,6 +41,13 @@ struct sway_output;
 struct wlr_layer_surface_v1 *toplevel_layer_surface_from_surface(
 		struct wlr_surface *surface);
 
+/* True when this layer can claim exclusive keyboard focus. */
+bool layer_surface_is_exclusive(struct wlr_layer_surface_v1 *layer);
+
+/* Update layer geometry and the space available to workspaces. */
+void arrange_layer_surfaces(struct sway_output *output);
+
+/* Also choose the topmost layer eligible for keyboard focus. */
 void arrange_layers(struct sway_output *output);
 
 void destroy_layers(struct sway_output *output);
