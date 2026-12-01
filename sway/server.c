@@ -12,6 +12,7 @@
 #include <wlr/types/wlr_alpha_modifier_v1.h>
 #include <wlr/types/wlr_color_management_v1.h>
 #include <wlr/types/wlr_color_representation_v1.h>
+#include <wlr/types/wlr_commit_timing_v1.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_content_type_v1.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
@@ -675,6 +676,11 @@ bool server_init(struct sway_server *server) {
 			return false;
 		}
 		wlr_scene_set_color_manager_v1(root->root_scene, cm);
+	}
+
+	if (!wlr_commit_timing_manager_v1_create(server->wl_display, 1)) {
+		sway_log(SWAY_ERROR, "Failed to create commit timing manager");
+		return false;
 	}
 
 	if (!wlr_color_representation_manager_v1_create_with_renderer(
