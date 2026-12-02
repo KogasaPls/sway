@@ -288,16 +288,24 @@ static void arrange_title_bar(struct sway_container *con,
 	container_arrange_title_bar(con);
 }
 
-static void disable_container(struct sway_container *con) {
+// Return hidden containers to their normal parents. The fullscreen subtree
+// stays on its layer and arrange_fullscreen() takes care of its descendants.
+static void disable_container(struct sway_container *con,
+		struct wlr_scene_tree *parent, struct sway_container *fullscreen) {
+	if (con == fullscreen) {
+		return;
+	}
+	if (parent) {
+		wlr_scene_node_reparent(&con->scene_tree->node, parent);
+	}
+
 	if (con->view) {
 		wlr_scene_node_reparent(&con->view->scene_tree->node, con->content_tree);
 	} else {
 		for (int i = 0; i < con->current.children->length; i++) {
 			struct sway_container *child = con->current.children->items[i];
 
-			wlr_scene_node_reparent(&child->scene_tree->node, con->content_tree);
-
-			disable_container(child);
+			disable_container(child, con->content_tree, fullscreen);
 		}
 	}
 }
@@ -336,7 +344,7 @@ static void arrange_children(enum sway_container_layout layout, list_t *children
 			if (activated && width > 0 && net_height > 0) {
 				arrange_container(child, width, net_height, title_bar_height == 0, 0);
 			} else {
-				disable_container(child);
+				disable_container(child, NULL, NULL);
 			}
 
 			title_offset = next_title_offset;
@@ -366,7 +374,7 @@ static void arrange_children(enum sway_container_layout layout, list_t *children
 			if (activated && width > 0 && net_height > 0) {
 				arrange_container(child, width, net_height, title_bar_height == 0, 0);
 			} else {
-				disable_container(child);
+				disable_container(child, NULL, NULL);
 			}
 
 			y += title_bar_height;
@@ -384,7 +392,7 @@ static void arrange_children(enum sway_container_layout layout, list_t *children
 				arrange_container(child, width, cheight, true, gaps);
 				off += cheight + gaps;
 			} else {
-				disable_container(child);
+				disable_container(child, NULL, NULL);
 			}
 		}
 	} else if (layout == L_HORIZ) {
@@ -400,7 +408,7 @@ static void arrange_children(enum sway_container_layout layout, list_t *children
 				arrange_container(child, cwidth, height, true, gaps);
 				off += cwidth + gaps;
 			} else {
-				disable_container(child);
+				disable_container(child, NULL, NULL);
 			}
 		}
 	} else {
@@ -524,7 +532,10 @@ static void arrange_fullscreen(struct wlr_scene_tree *tree,
 		wlr_scene_buffer_set_dest_size(fs->view->output_handler, width, height);
 	} else {
 		fs_node = &fs->scene_tree->node;
-		arrange_container(fs, width, height, true, container_get_gaps(fs));
+		// An inactive tab or stack previously hid this group's content.
+		wlr_scene_node_set_enabled(&fs->border.tree->node, true);
+		int gaps = fs->current.workspace ? container_get_gaps(fs) : 0;
+		arrange_container(fs, width, height, true, gaps);
 	}
 
 	wlr_scene_node_reparent(fs_node, tree);
@@ -532,12 +543,24 @@ static void arrange_fullscreen(struct wlr_scene_tree *tree,
 	wlr_scene_node_set_position(fs_node, 0, 0);
 }
 
-static void arrange_workspace_floating(struct sway_workspace *ws) {
+static void arrange_workspace_floating(struct sway_workspace *ws, bool visible,
+		struct sway_container *fullscreen) {
+	struct sway_container *fullscreen_root = fullscreen;
+	while (fullscreen_root && fullscreen_root->current.parent) {
+		fullscreen_root = fullscreen_root->current.parent;
+	}
+
 	for (int i = 0; i < ws->current.floating->length; i++) {
 		struct sway_container *floater = ws->current.floating->items[i];
 		struct wlr_scene_tree *layer = root->layers.floating;
 
-		if (floater->current.fullscreen_mode != FULLSCREEN_NONE) {
+		if (floater == fullscreen) {
+			continue;
+		}
+		if (!visible || floater == fullscreen_root ||
+				floater->current.fullscreen_mode != FULLSCREEN_NONE) {
+			disable_container(floater, layer, fullscreen);
+			wlr_scene_node_set_enabled(&floater->scene_tree->node, false);
 			continue;
 		}
 
@@ -575,22 +598,15 @@ static void arrange_workspace_tiling(struct sway_workspace *ws,
 		width, height, ws->gaps_inner);
 }
 
-static void disable_workspace(struct sway_workspace *ws) {
+static void disable_workspace_tiling(struct sway_workspace *ws,
+		struct sway_container *fullscreen) {
 	// if any containers were just moved to a disabled workspace it will
 	// have the parent of the old workspace. Move the workspace so that it won't
 	// be shown.
 	for (int i = 0; i < ws->current.tiling->length; i++) {
 		struct sway_container *child = ws->current.tiling->items[i];
 
-		wlr_scene_node_reparent(&child->scene_tree->node, ws->layers.tiling);
-		disable_container(child);
-	}
-
-	for (int i = 0; i < ws->current.floating->length; i++) {
-		struct sway_container *floater = ws->current.floating->items[i];
-		wlr_scene_node_reparent(&floater->scene_tree->node, root->layers.floating);
-		disable_container(floater);
-		wlr_scene_node_set_enabled(&floater->scene_tree->node, false);
+		disable_container(child, ws->layers.tiling, fullscreen);
 	}
 }
 
@@ -603,12 +619,6 @@ static void arrange_output(struct sway_output *output, int width, int height) {
 		wlr_scene_node_reparent(&child->layers.tiling->node, output->layers.tiling);
 		wlr_scene_node_reparent(&child->layers.fullscreen->node, output->layers.fullscreen);
 
-		for (int i = 0; i < child->current.floating->length; i++) {
-			struct sway_container *floater = child->current.floating->items[i];
-			wlr_scene_node_reparent(&floater->scene_tree->node, root->layers.floating);
-			wlr_scene_node_set_enabled(&floater->scene_tree->node, activated);
-		}
-
 		if (activated) {
 			struct sway_container *fs = child->current.fullscreen;
 			wlr_scene_node_set_enabled(&child->layers.tiling->node, !fs);
@@ -619,11 +629,10 @@ static void arrange_output(struct sway_output *output, int width, int height) {
 			wlr_scene_node_set_enabled(&output->layers.fullscreen->node, fs);
 
 			if (fs) {
-				disable_workspace(child);
+				disable_workspace_tiling(child, fs);
 
 				wlr_scene_rect_set_size(output->fullscreen_background, width, height);
 
-				arrange_workspace_floating(child);
 				arrange_fullscreen(child->layers.fullscreen, fs, child,
 					width, height);
 			} else {
@@ -636,14 +645,16 @@ static void arrange_output(struct sway_output *output, int width, int height) {
 				arrange_workspace_tiling(child,
 					area->width - gaps->left - gaps->right,
 					area->height - gaps->top - gaps->bottom);
-				arrange_workspace_floating(child);
 			}
 		} else {
 			wlr_scene_node_set_enabled(&child->layers.tiling->node, false);
 			wlr_scene_node_set_enabled(&child->layers.fullscreen->node, false);
 
-			disable_workspace(child);
+			disable_workspace_tiling(child, NULL);
 		}
+
+		arrange_workspace_floating(child, activated,
+			activated ? child->current.fullscreen : NULL);
 	}
 }
 
@@ -671,11 +682,15 @@ static void arrange_root(struct sway_root *root) {
 	wlr_scene_node_set_enabled(&root->layers.shell_top->node, !fs);
 	wlr_scene_node_set_enabled(&root->layers.fullscreen->node, !fs);
 
-	// hide all contents in the scratchpad
+	// A shown scratchpad belongs to a workspace and is arranged with its floaters.
 	for (int i = 0; i < root->scratchpad->length; i++) {
 		struct sway_container *con = root->scratchpad->items[i];
+		struct sway_workspace *ws = con->current.workspace;
+		if (con == fs || (ws && list_find(root->outputs, ws->current.output) >= 0)) {
+			continue;
+		}
 
-		disable_container(con);
+		disable_container(con, NULL, fs);
 		wlr_scene_node_set_enabled(&con->scene_tree->node, false);
 	}
 
@@ -689,12 +704,8 @@ static void arrange_root(struct sway_root *root) {
 			// disable all workspaces to get to a known state
 			for (int j = 0; j < output->current.workspaces->length; j++) {
 				struct sway_workspace *workspace = output->current.workspaces->items[j];
-				disable_workspace(workspace);
-			}
-
-			// arrange the active workspace
-			if (ws) {
-				arrange_workspace_floating(ws);
+				disable_workspace_tiling(workspace, fs);
+				arrange_workspace_floating(workspace, workspace == ws, fs);
 			}
 		}
 
