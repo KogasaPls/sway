@@ -808,6 +808,13 @@ static void handle_foreign_destroy(
 	wl_list_remove(&view->foreign_destroy.link);
 }
 
+void view_set_preferred_scale(struct sway_view *view, float scale) {
+	if (view->surface) {
+		wlr_fractional_scale_v1_notify_scale(view->surface, scale);
+		wlr_surface_set_preferred_buffer_scale(view->surface, ceil(scale));
+	}
+}
+
 void view_map(struct sway_view *view, struct wlr_surface *wlr_surface,
 			  bool fullscreen, struct wlr_output *fullscreen_output,
 			  bool decoration) {
@@ -840,9 +847,7 @@ void view_map(struct sway_view *view, struct wlr_surface *wlr_surface,
 	if (ws && ws->output) {
 		// Once the output is determined, we can notify the client early about
 		// scale to reduce startup jitter.
-		float scale = ws->output->wlr_output->scale;
-		wlr_fractional_scale_v1_notify_scale(wlr_surface, scale);
-		wlr_surface_set_preferred_buffer_scale(wlr_surface, ceil(scale));
+		view_set_preferred_scale(view, ws->output->wlr_output->scale);
 	}
 
 	struct sway_seat *seat = input_manager_current_seat();
