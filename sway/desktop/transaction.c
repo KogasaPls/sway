@@ -514,6 +514,11 @@ static void arrange_fullscreen(struct wlr_scene_tree *tree,
 	struct wlr_scene_node *fs_node;
 	if (fs->view) {
 		fs_node = &fs->view->scene_tree->node;
+		if (ws) {
+			// An opaque subsurface can cover the toplevel's buffer entirely,
+			// so the scene may only send output updates to the subsurface.
+			view_set_preferred_scale(fs->view, ws->current.output->wlr_output->scale);
+		}
 
 		// if we only care about the view, disable any decorations
 		wlr_scene_node_set_enabled(&fs->scene_tree->node, false);
