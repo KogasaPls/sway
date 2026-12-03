@@ -308,6 +308,8 @@ void view_destroy(struct sway_view *view);
 
 void view_begin_destroy(struct sway_view *view);
 
+void view_set_preferred_scale(struct sway_view *view, float scale);
+
 /**
  * Map a view, ie. make it visible in the tree.
  *
