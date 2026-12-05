@@ -8,6 +8,7 @@
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_pointer.h>
+#include <wlr/types/wlr_pointer_warp_v1.h>
 #include <wlr/types/wlr_relative_pointer_v1.h>
 #include <wlr/types/wlr_touch.h>
 #include <wlr/types/wlr_tablet_v2.h>
@@ -1394,6 +1395,52 @@ void sway_cursor_constrain(struct sway_cursor *cursor,
 	cursor->constraint_commit.notify = handle_constraint_commit;
 	wl_signal_add(&constraint->surface->events.commit,
 		&cursor->constraint_commit);
+}
+
+void handle_pointer_warp(struct wl_listener *listener, void *data) {
+	struct wlr_pointer_warp_v1_event_warp *event = data;
+	struct sway_seat *seat = event->seat_client->seat->data;
+	struct sway_cursor *cursor = seat->cursor;
+	struct wlr_seat_pointer_state *pointer_state =
+		&seat->wlr_seat->pointer_state;
+
+	struct wlr_pointer_constraint_v1 *constraint = cursor->active_constraint;
+	if (constraint && constraint->surface != event->surface) {
+		return;
+	}
+	// mouse_warping none exempts the lock holder: no device moves a locked
+	// cursor and the target is its own uncovered surface, so focus stays.
+	bool holds_lock = constraint &&
+		constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED;
+	if (!holds_lock && config->mouse_warping == WARP_NO) {
+		return;
+	}
+	if (pointer_state->focused_surface != event->surface ||
+			pointer_state->focused_client != event->seat_client) {
+		return;
+	}
+	if (!wlr_seat_client_validate_event_serial(event->seat_client,
+			event->serial)) {
+		return;
+	}
+
+	double lx = cursor->cursor->x + event->x - pointer_state->sx;
+	double ly = cursor->cursor->y + event->y - pointer_state->sy;
+	struct wlr_surface *surface = NULL;
+	double sx, sy;
+	node_at_coords(seat, lx, ly, &surface, &sx, &sy);
+	if (surface != event->surface) {
+		return;
+	}
+	if (constraint && constraint->type == WLR_POINTER_CONSTRAINT_V1_CONFINED &&
+			!pixman_region32_contains_point(&cursor->confine,
+				floor(sx), floor(sy), NULL)) {
+		return;
+	}
+
+	if (wlr_cursor_warp(cursor->cursor, NULL, lx, ly)) {
+		wlr_seat_pointer_warp(seat->wlr_seat, sx, sy);
+	}
 }
 
 void handle_request_set_cursor_shape(struct wl_listener *listener, void *data) {
