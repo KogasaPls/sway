@@ -1,6 +1,5 @@
 // Record damage submitted by the test compositor to its headless outputs.
 #define _GNU_SOURCE
-#define WLR_USE_UNSTABLE
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run with build-run. SWAY_BUILD_DIR and SWAY_BIN choose a different build or compositor.
+# Meson passes the configured output-commit logger as the first argument.
 # Disjoint headless outputs isolate transaction damage from fractional edge damage.
 set -euo pipefail
 tests=$(cd "$(dirname "$0")" && pwd)
@@ -8,18 +8,20 @@ sway_bin=${SWAY_BIN:-"$build/sway/sway"}
 swaymsg_bin=$build/swaymsg/swaymsg
 foot_bin=${FOOT_BIN:-/usr/bin/foot}
 # Exit status 77 reports a skipped test to meson test.
-for tool in "${CC:-cc}" pkg-config jq awk "$foot_bin"; do
+for tool in jq awk "$foot_bin"; do
 	if ! command -v "$tool" > /dev/null; then
 		printf 'SKIP: missing tool: %s\n' "$tool"
 		exit 77
 	fi
 done
-# LD_PRELOAD can replace wlr_output_commit_state only in a shared wlroots.
-wlroots=$(jq -r '.[] | select(.type == "pkgconfig" and (.name | test("^wlroots-[0-9.]+$"))) | .name' \
-	"$build/meson-info/intro-dependencies.json")
-if [[ -z $wlroots ]]; then
+damage_log=${1-$build/tests/libfullscreen-damage.so}
+if [[ -z $damage_log ]]; then
 	printf 'SKIP: the build in %s does not take wlroots from pkg-config\n' "$build"
 	exit 77
+fi
+if [[ ! -f $damage_log ]]; then
+	printf 'Missing damage logger: %s\n' "$damage_log" >&2
+	exit 1
 fi
 runtime=$(mktemp -d)
 host=
@@ -31,8 +33,6 @@ cleanup() {
 	rm -rf "$runtime"
 }
 trap cleanup EXIT
-read -ra flags <<< "$(pkg-config --cflags --libs "$wlroots" pixman-1)"
-"${CC:-cc}" -shared -fPIC "$tests/fullscreen-damage.c" -o "$runtime/log.so" "${flags[@]}" -ldl
 export XDG_RUNTIME_DIR=$runtime HOME=$runtime WAYLAND_DISPLAY=wayland-1
 unset SWAYSOCK DISPLAY DBUS_SESSION_BUS_ADDRESS
 cat > "$runtime/config" <<'CONF'
@@ -45,7 +45,7 @@ workspace 1 output HEADLESS-1
 workspace 2 output HEADLESS-2
 CONF
 WLR_RENDERER=pixman WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=2 \
-	WLR_LIBINPUT_NO_DEVICES=1 LD_PRELOAD="$runtime/log.so" \
+	WLR_LIBINPUT_NO_DEVICES=1 LD_PRELOAD="$damage_log" \
 	"$sway_bin" -c "$runtime/config" >>"$runtime/log" 2>&1 &
 host=$!
 export SWAYSOCK="$runtime/sway-ipc.$(id -u).$host.sock"
