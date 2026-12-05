@@ -1,4 +1,4 @@
-executable(
+swaymsg_bin = executable(
 	'swaymsg',
 	'main.c',
 	include_directories: [sway_inc],
