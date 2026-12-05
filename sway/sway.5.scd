@@ -862,6 +862,12 @@ The default colors are:
 	If _none_ is specified, clients are additionally prevented from warping
 	the cursor via their pointer-constraint cursor hint when a pointer lock
 	is released; the cursor stays where the compositor last had it.
+	With _none_, _wp_pointer_warp_v1_ requests are ignored too, except that a
+	client holding the pointer lock can still position the cursor on its own
+	surface where no other window covers it. With the other settings, a client
+	with pointer focus may warp the cursor within its own uncovered surface.
+	Sway uses wlroots to validate the client's seat serial. This check does
+	not distinguish pointer enter events from other seat events.
 
 *no_focus* <criteria>
 	Prevents windows matching <criteria> from being focused automatically when
