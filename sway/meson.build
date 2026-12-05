@@ -247,7 +247,7 @@ if wlroots_features['libinput_backend']
 	sway_sources += 'input/libinput.c'
 endif
 
-executable(
+sway_bin = executable(
 	'sway',
 	sway_sources + wl_protos_src,
 	include_directories: [sway_inc],
