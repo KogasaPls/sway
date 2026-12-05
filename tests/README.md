@@ -35,3 +35,10 @@ The test compositor and its clients use a private Wayland socket.
 Headless outputs do not support physical VRR. These tests establish policy and
 command behavior, not driver acceptance, monitor transitions, or hitch-free
 playback on real hardware.
+
+## Meson
+
+`build-run meson test -C build` runs `adaptive-sync.sh` and `fullscreen-damage.sh`
+against the sway and swaymsg of that build directory, and reports a script that
+exits with status 77 as skipped. `FOOT_BIN` and `CC` in the environment of
+`meson test` reach the scripts.
