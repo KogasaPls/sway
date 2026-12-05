@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run with build-run: compiles the real policy and drives an isolated headless sway.
+# Drive an isolated headless sway. Meson runs the policy test separately.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 build=${SWAY_BUILD_DIR:-$repo/build}
@@ -7,18 +7,12 @@ sway_bin=${SWAY_BIN:-$build/sway/sway}
 swaymsg_bin=$build/swaymsg/swaymsg
 foot_bin=${FOOT_BIN:-/usr/bin/foot}
 # Exit status 77 reports a skipped test to meson test.
-for tool in "${CC:-cc}" pkg-config jq wlr-randr "$foot_bin"; do
+for tool in jq wlr-randr "$foot_bin"; do
 	if ! command -v "$tool" > /dev/null; then
 		printf 'SKIP: missing tool: %s\n' "$tool"
 		exit 77
 	fi
 done
-wlroots=$(jq -r '.[] | select(.type == "pkgconfig" and (.name | test("^wlroots-[0-9.]+$"))) | .name' \
-	"$build/meson-info/intro-dependencies.json")
-if [[ -z $wlroots ]]; then
-	printf 'SKIP: the build in %s does not take wlroots from pkg-config\n' "$build"
-	exit 77
-fi
 work=$(mktemp -d)
 sway_pid=
 clients=()
@@ -31,20 +25,6 @@ cleanup() {
 	rm -rf "$work"
 }
 trap cleanup EXIT
-
-# Section GC isolates the actual policy function without mocking its logic or
-# linking the compositor's main loop. Headers come from the configured build.
-read -ra cflags <<< "$(pkg-config --cflags "$wlroots" pangocairo json-c libinput libdrm)"
-read -ra ldflags <<< "$(pkg-config --libs "$wlroots" wayland-server libdrm)"
-"${CC:-cc}" -std=c11 -D_POSIX_C_SOURCE=200809L -DWLR_USE_UNSTABLE \
-	-ffunction-sections -fdata-sections -I"$repo/include" \
-	-I"$build/include" -I"$build/protocols" "${cflags[@]}" \
-	"$repo/tests/adaptive-sync-policy.c" "$repo/tests/adaptive-sync-config.c" \
-	"$repo/sway/tree/output.c" "$repo/sway/tree/view.c" \
-	"$repo/sway/commands/allow_adaptive_sync.c" "$repo/sway/commands.c" \
-	"$repo/common/stringop.c" "$repo/common/log.c" "$repo/common/list.c" "$repo/common/util.c" \
-	"${ldflags[@]}" -lm -Wl,--gc-sections -Wl,--wrap=apply_output_configs -o "$work/policy"
-"$work/policy"
 
 export XDG_RUNTIME_DIR=$work
 unset SWAYSOCK WAYLAND_DISPLAY DISPLAY
