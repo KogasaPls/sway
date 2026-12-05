@@ -20,10 +20,17 @@ struct seatop_down_event {
 	struct sway_seat *seat;
 	struct wl_listener surface_destroy;
 	struct wlr_surface *surface;
-	double ref_lx, ref_ly;         // cursor's x/y at start of op
-	double ref_con_lx, ref_con_ly; // container's x/y at start of op
+	double ref_lx, ref_ly;         // reference point in layout coordinates
+	double ref_con_lx, ref_con_ly; // same point in surface coordinates
 	struct wl_list point_events;   // seatop_touch_point_event::link
 };
+
+static void set_reference(struct seatop_down_event *e, double sx, double sy) {
+	e->ref_lx = e->seat->cursor->cursor->x;
+	e->ref_ly = e->seat->cursor->cursor->y;
+	e->ref_con_lx = sx;
+	e->ref_con_ly = sy;
+}
 
 static void handle_touch_motion(struct sway_seat *seat,
 		struct wlr_touch_motion_event *event, double lx, double ly) {
@@ -166,6 +173,24 @@ static void handle_pointer_motion(struct sway_seat *seat, uint32_t time_msec) {
 	}
 }
 
+static void handle_rebase(struct sway_seat *seat, uint32_t time_msec) {
+	struct sway_cursor *cursor = seat->cursor;
+	if (!cursor->pressed_button_count) {
+		return;
+	}
+	struct wlr_surface *surface = NULL;
+	double sx, sy;
+	node_at_coords(seat, cursor->cursor->x, cursor->cursor->y, &surface, &sx, &sy);
+	if (!surface || surface != seat->wlr_seat->pointer_state.focused_surface) {
+		return;
+	}
+
+	// The surface can move during a grab. Keep the reference used by motion
+	// and the one used by pointer warps in the same coordinate system.
+	set_reference(seat->seatop_data, sx, sy);
+	wlr_seat_pointer_warp(seat->wlr_seat, sx, sy);
+}
+
 static void handle_tablet_tool_tip(struct sway_seat *seat,
 		struct sway_tablet_tool *tool, uint32_t time_msec,
 		enum wlr_tablet_tool_tip_state state) {
@@ -217,6 +242,7 @@ static const struct sway_seatop_impl seatop_impl = {
 	.touch_up = handle_touch_up,
 	.touch_down = handle_touch_down,
 	.touch_cancel = handle_touch_cancel,
+	.rebase = handle_rebase,
 	.unref = handle_unref,
 	.end = handle_end,
 	.allow_set_cursor = true,
@@ -253,10 +279,7 @@ void seatop_begin_down_on_surface(struct sway_seat *seat,
 	e->surface = surface;
 	wl_signal_add(&e->surface->events.destroy, &e->surface_destroy);
 	e->surface_destroy.notify = handle_destroy;
-	e->ref_lx = seat->cursor->cursor->x;
-	e->ref_ly = seat->cursor->cursor->y;
-	e->ref_con_lx = sx;
-	e->ref_con_ly = sy;
+	set_reference(e, sx, sy);
 	wl_list_init(&e->point_events);
 
 	seat->seatop_impl = &seatop_impl;
