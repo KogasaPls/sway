@@ -19,7 +19,10 @@ void ipc_event_barconfig_update(struct bar_config *bar);
 void ipc_event_bar_state_update(struct bar_config *bar);
 void ipc_event_mode(const char *mode, bool pango);
 void ipc_event_shutdown(const char *reason);
-void ipc_event_binding(struct sway_binding *binding);
+/* Returns a snapshot to json_object_put(), or NULL if no event is needed. */
+struct json_object *ipc_binding_event(struct sway_binding *binding);
+/* Sets the change field and sends the event. The caller keeps its reference. */
+void ipc_send_binding_event(struct json_object *event, const char *change);
 void ipc_event_input(const char *change, struct sway_input_device *device);
 void ipc_event_output(void);
 

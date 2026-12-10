@@ -391,11 +391,10 @@ void ipc_event_shutdown(const char *reason) {
 	json_object_put(json);
 }
 
-void ipc_event_binding(struct sway_binding *binding) {
+json_object *ipc_binding_event(struct sway_binding *binding) {
 	if (!ipc_has_event_listeners(IPC_EVENT_BINDING)) {
-		return;
+		return NULL;
 	}
-	sway_log(SWAY_DEBUG, "Sending binding event");
 
 	json_object *json_binding = json_object_new_object();
 	json_object_object_add(json_binding, "command", json_object_new_string(binding->command));
@@ -455,7 +454,7 @@ void ipc_event_binding(struct sway_binding *binding) {
 		json_object_put(input_codes);
 		json_object_put(symbols);
 		json_object_put(json_binding);
-		return; // do not send any event
+		return NULL; // do not send any event
 	}
 
 	json_object_object_add(json_binding, "input_codes", input_codes);
@@ -469,12 +468,18 @@ void ipc_event_binding(struct sway_binding *binding) {
 			? json_object_new_string("mouse")
 			: json_object_new_string("keyboard"));
 
-	json_object *json = json_object_new_object();
-	json_object_object_add(json, "change", json_object_new_string("run"));
-	json_object_object_add(json, "binding", json_binding);
-	const char *json_string = json_object_to_json_string(json);
-	ipc_send_event(json_string, IPC_EVENT_BINDING);
-	json_object_put(json);
+	if (binding->flags & BINDING_NOTIFY_RELEASE) {
+		json_object_object_add(json_binding, "notify_release", json_object_new_boolean(true));
+	}
+
+	json_object *event = json_object_new_object();
+	json_object_object_add(event, "binding", json_binding);
+	return event;
+}
+
+void ipc_send_binding_event(json_object *event, const char *change) {
+	json_object_object_add(event, "change", json_object_new_string(change));
+	ipc_send_event(json_object_to_json_string(event), IPC_EVENT_BINDING);
 }
 
 static void ipc_event_tick(const char *payload) {

@@ -66,6 +66,7 @@ struct sway_keyboard {
 	struct sway_shortcut_state state_keycodes;
 	struct sway_shortcut_state state_pressed_sent;
 	struct sway_binding *held_binding;
+	struct wl_list key_releases; // key_release::link
 
 	struct wl_event_source *key_repeat_source;
 	struct sway_binding *repeat_binding;

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <json.h>
 #include <limits.h>
 #include <strings.h>
 #include <wlr/config.h>
@@ -108,6 +109,7 @@ static bool state_erase_key(struct sway_shortcut_state *state,
 static void state_add_key(struct sway_shortcut_state *state,
 		uint32_t keycode, uint32_t key_id) {
 	if (state->npressed >= SWAY_KEYBOARD_PRESSED_KEYS_CAP) {
+		state->current_key = 0;
 		return;
 	}
 	size_t i = 0;
@@ -438,6 +440,70 @@ static struct wlr_input_method_keyboard_grab_v2 *keyboard_get_im_grab(
 	return input_method->keyboard_grab;
 }
 
+struct key_release {
+	struct wl_list link;
+	struct wl_listener binding_destroy;
+	uint32_t keycode;
+	json_object *event;
+};
+
+static void key_release_destroy(struct key_release *release) {
+	if (release->event) {
+		ipc_send_binding_event(release->event, "release");
+		json_object_put(release->event);
+	}
+	free(release);
+}
+
+static void key_release_unlink(struct key_release *release) {
+	wl_list_remove(&release->link);
+	wl_list_init(&release->link);
+	wl_list_remove(&release->binding_destroy.link);
+}
+
+static void end_key_release(struct key_release *release) {
+	key_release_unlink(release);
+	// A command may remove its own binding or keyboard. In that case the
+	// press handler finishes the notification when the command returns.
+	if (release->event) {
+		key_release_destroy(release);
+	}
+}
+
+static void handle_binding_destroy(struct wl_listener *listener, void *data) {
+	struct key_release *release = wl_container_of(listener, release, binding_destroy);
+	end_key_release(release);
+}
+
+static void notify_key_release(struct sway_keyboard *keyboard, uint32_t keycode) {
+	struct key_release *release, *tmp;
+	wl_list_for_each_safe(release, tmp, &keyboard->key_releases, link) {
+		if (release->keycode == keycode) {
+			end_key_release(release);
+		}
+	}
+}
+
+static void execute_with_release(struct sway_keyboard *keyboard, uint32_t keycode,
+		struct sway_binding *binding) {
+	struct key_release *release = calloc(1, sizeof(*release));
+	if (!release) {
+		sway_log(SWAY_ERROR, "Failed to allocate key release notification");
+		return;
+	}
+	release->keycode = keycode;
+	release->binding_destroy.notify = handle_binding_destroy;
+	wl_signal_add(&binding->destroy, &release->binding_destroy);
+	wl_list_insert(&keyboard->key_releases, &release->link);
+	release->event = seat_execute_command_get_event(keyboard->seat_device->sway_seat, binding);
+	if (!release->event && !wl_list_empty(&release->link)) {
+		key_release_unlink(release);
+	}
+	if (wl_list_empty(&release->link)) {
+		key_release_destroy(release);
+	}
+}
+
 static void handle_key_event(struct sway_keyboard *keyboard,
 		struct wlr_keyboard_key_event *event) {
 	struct sway_seat *seat = keyboard->seat_device->sway_seat;
@@ -461,6 +527,9 @@ static void handle_key_event(struct sway_keyboard *keyboard,
 	update_keyboard_state(keyboard, event->keycode, event->state, &keyinfo);
 
 	bool handled = false;
+	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+		notify_key_release(keyboard, event->keycode);
+	}
 	// Identify active release binding
 	struct sway_binding *binding_released = NULL;
 	get_active_binding(&keyboard->state_keycodes,
@@ -500,16 +569,22 @@ static void handle_key_event(struct sway_keyboard *keyboard,
 				keyinfo.code_modifiers, false, locked,
 				shortcuts_inhibited, device_identifier,
 				exact_identifier, keyboard->effective_layout);
-		get_active_binding(&keyboard->state_keysyms_raw,
+		// A key with no symbol must not retrigger the previous key or
+		// attach its release notification to an unrelated keycode.
+		if (keyinfo.raw_keysyms_len > 0) {
+			get_active_binding(&keyboard->state_keysyms_raw,
 				config->current_mode->keysym_bindings, &binding,
 				keyinfo.raw_modifiers, false, locked,
 				shortcuts_inhibited, device_identifier,
 				exact_identifier, keyboard->effective_layout);
-		get_active_binding(&keyboard->state_keysyms_translated,
+		}
+		if (keyinfo.translated_keysyms_len > 0) {
+			get_active_binding(&keyboard->state_keysyms_translated,
 				config->current_mode->keysym_bindings, &binding,
 				keyinfo.translated_modifiers, false, locked,
 				shortcuts_inhibited, device_identifier,
 				exact_identifier, keyboard->effective_layout);
+		}
 	}
 
 	// Set up (or clear) keyboard repeat for a pressed binding. Since the
@@ -526,7 +601,11 @@ static void handle_key_event(struct sway_keyboard *keyboard,
 	}
 
 	if (binding) {
-		seat_execute_command(seat, binding);
+		if (binding->flags & BINDING_NOTIFY_RELEASE) {
+			execute_with_release(keyboard, event->keycode, binding);
+		} else {
+			seat_execute_command(seat, binding);
+		}
 		handled = true;
 	}
 
@@ -632,6 +711,7 @@ static void handle_keyboard_group_leave(struct wl_listener *listener,
 	uint32_t *keycode;
 	wl_array_for_each(keycode, keycodes) {
 		struct key_info keyinfo;
+		notify_key_release(keyboard, *keycode);
 		update_keyboard_state(keyboard, *keycode, WL_KEYBOARD_KEY_STATE_RELEASED, &keyinfo);
 
 		pressed_sent |= update_shortcut_state(&keyboard->state_pressed_sent,
@@ -752,6 +832,7 @@ struct sway_keyboard *sway_keyboard_create(struct sway_seat *seat,
 	keyboard->wlr = wlr_keyboard_from_input_device(device->input_device->wlr_device);
 	device->keyboard = keyboard;
 
+	wl_list_init(&keyboard->key_releases);
 	wl_list_init(&keyboard->keyboard_key.link);
 	wl_list_init(&keyboard->keyboard_modifiers.link);
 
@@ -1157,6 +1238,10 @@ static struct wlr_keyboard *seat_find_other_keyboard(struct sway_seat *seat,
 void sway_keyboard_destroy(struct sway_keyboard *keyboard) {
 	if (!keyboard) {
 		return;
+	}
+	struct key_release *release, *tmp;
+	wl_list_for_each_safe(release, tmp, &keyboard->key_releases, link) {
+		end_key_release(release);
 	}
 	if (keyboard->wlr->group) {
 		sway_keyboard_group_remove(keyboard);

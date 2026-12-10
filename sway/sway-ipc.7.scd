@@ -1753,47 +1753,61 @@ _GET_BAR_CONFIG_ when a bar ID is given as a payload. See _6. GET\_BAR\_CONFIG
 
 ## 0x80000005. BINDING
 
-Sent whenever a binding is executed. The event is a single object with the
-following properties:
+Sent when a binding runs successfully or a _--notify-release_ press ends.
+The event has two properties.
 
 [- *PROPERTY*
 :- *DATA TYPE*
 :- *DESCRIPTION*
 |- change
 :  string
-:[ The change that occurred for the binding. Currently this will only be _run_
+:[ Either _run_ or _release_
+|- binding
+:  object
+:  The binding that ran. A _release_ event repeats the original binding.
+
+The _binding_ object contains the following properties.
+
+[- *PROPERTY*
+:- *DATA TYPE*
+:- *DESCRIPTION*
 |- command
 :  string
-:  The command associated with the binding
+:[ The command associated with the binding
+|- notify_release
+:  boolean
+:  Present and true for _--notify-release_ bindings
 |- event_state_mask
 :  array
-:  An array of strings that correspond to each modifier key for the binding
+:  The modifier names for the binding
+|- input_codes
+:  array
+:  Key codes for a keyboard bindcode, otherwise an empty array
 |- input_code
 :  integer
-:  For keyboard bindcodes, this is the key code for the binding. For mouse
-   bindings, this is the X11 button number, if there is an equivalent. In all
-   other cases, this will be _0_.
+:  The first key code, or _0_ if there are none
+|- symbols
+:  array
+:  Symbol names for a bindsym or button names for a mouse binding
 |- symbol
-:  string
-:  For keyboard bindsyms, this is the bindsym for the binding. Otherwise, this
-   will be _null_
+:  string or null
+:  The first symbol or button name, or _null_ if there are none
 |- input_type
 :  string
-:  The input type that triggered the binding. This is either _keyboard_ or
-   _mouse_
+:  Either _keyboard_ or _mouse_
 
-
-*Example Event:*
+*Example release event*
 ```
 {
-	"change": "run",
+	"change": "release",
 	"binding": {
-		"command": "workspace 2",
-		"event_state_mask": [
-			"Mod4"
-		],
+		"command": "nop",
+		"notify_release": true,
+		"event_state_mask": [],
+		"input_codes": [],
 		"input_code": 0,
-		"symbol": "2",
+		"symbols": ["F8"],
+		"symbol": "F8",
 		"input_type": "keyboard"
 	}
 }
