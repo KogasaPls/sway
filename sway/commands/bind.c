@@ -1,3 +1,4 @@
+#include <json.h>
 #include <libevdev/libevdev.h>
 #include <linux/input-event-codes.h>
 #include <string.h>
@@ -23,6 +24,9 @@ void free_sway_binding(struct sway_binding *binding) {
 		return;
 	}
 
+	if (binding->flags & BINDING_NOTIFY_RELEASE) {
+		wl_signal_emit_mutable(&binding->destroy, NULL);
+	}
 	list_free_items_and_destroy(binding->keys);
 	list_free_items_and_destroy(binding->syms);
 	free(binding->input);
@@ -340,6 +344,7 @@ static struct cmd_results *cmd_bindsym_or_bindcode(int argc, char **argv,
 	if (!binding) {
 		return cmd_results_new(CMD_FAILURE, "Unable to allocate binding");
 	}
+	wl_signal_init(&binding->destroy);
 	binding->input = strdup("*");
 	binding->keys = create_list();
 	binding->group = XKB_LAYOUT_INVALID;
@@ -353,6 +358,8 @@ static struct cmd_results *cmd_bindsym_or_bindcode(int argc, char **argv,
 	while (argc > 0) {
 		if (strcmp("--release", argv[0]) == 0) {
 			binding->flags |= BINDING_RELEASE;
+		} else if (strcmp("--notify-release", argv[0]) == 0) {
+			binding->flags |= BINDING_NOTIFY_RELEASE | BINDING_NOREPEAT;
 		} else if (strcmp("--locked", argv[0]) == 0) {
 			binding->flags |= BINDING_LOCKED;
 		} else if (strcmp("--inhibited", argv[0]) == 0) {
@@ -453,6 +460,14 @@ static struct cmd_results *cmd_bindsym_or_bindcode(int argc, char **argv,
 		list_add(binding->keys, key);
 	}
 	list_free_items_and_destroy(split);
+
+	if ((binding->flags & BINDING_NOTIFY_RELEASE) &&
+			((binding->flags & BINDING_RELEASE) || binding->keys->length != 1 ||
+			(binding->type != BINDING_KEYSYM && binding->type != BINDING_KEYCODE))) {
+		free_sway_binding(binding);
+		return cmd_results_new(CMD_INVALID,
+			"--notify-release requires a press binding with one keyboard key");
+	}
 
 	// refine region of interest for mouse binding once we are certain
 	// that this is one
@@ -603,19 +618,21 @@ struct cmd_results *cmd_unbindswitch(int argc, char **argv) {
 /**
  * Execute the command associated to a binding
  */
-void seat_execute_command(struct sway_seat *seat, struct sway_binding *binding) {
+json_object *seat_execute_command_get_event(struct sway_seat *seat,
+		struct sway_binding *binding) {
 	if (!config->active) {
 		sway_log(SWAY_DEBUG, "deferring command for binding: %s",
 				binding->command);
 		struct sway_binding *deferred = calloc(1, sizeof(struct sway_binding));
 		if (!deferred) {
 			sway_log(SWAY_ERROR, "Failed to allocate deferred binding");
-			return;
+			return NULL;
 		}
 		memcpy(deferred, binding, sizeof(struct sway_binding));
+		wl_signal_init(&deferred->destroy);
 		deferred->command = binding->command ? strdup(binding->command) : NULL;
 		list_add(seat->deferred_bindings, deferred);
-		return;
+		return NULL;
 	}
 
 	sway_log(SWAY_DEBUG, "running command for binding: %s", binding->command);
@@ -632,23 +649,32 @@ void seat_execute_command(struct sway_seat *seat, struct sway_binding *binding) 
 		}
 	}
 
+	// The command can remove its own binding.
+	json_object *event = ipc_binding_event(binding);
 	list_t *res_list = execute_command(binding->command, seat, con);
 	bool success = true;
 	for (int i = 0; i < res_list->length; ++i) {
 		struct cmd_results *results = res_list->items[i];
 		if (results->status != CMD_SUCCESS) {
-			sway_log(SWAY_DEBUG, "could not run command for binding: %s (%s)",
-				binding->command, results->error);
+			sway_log(SWAY_DEBUG, "could not run binding command: %s", results->error);
 			success = false;
 		}
 		free_cmd_results(results);
 	}
 	list_free(res_list);
-	if (success) {
-		ipc_event_binding(binding);
+	if (event && success) {
+		ipc_send_binding_event(event, "run");
+	} else {
+		json_object_put(event);
+		event = NULL;
 	}
 
 	transaction_commit_dirty();
+	return event;
+}
+
+void seat_execute_command(struct sway_seat *seat, struct sway_binding *binding) {
+	json_object_put(seat_execute_command_get_event(seat, binding));
 }
 
 /**

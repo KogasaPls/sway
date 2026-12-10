@@ -1748,7 +1748,7 @@ _GET_BAR_CONFIG_ when a bar ID is given as a payload. See _6. GET\_BAR\_CONFIG
 
 ## 0x80000005. BINDING
 
-Sent whenever a binding is executed. The event is a single object with the
+Sent whenever a binding is executed, or a _--notify-release_ press ends. The event is a single object with the
 following properties:
 
 [- *PROPERTY*
@@ -1756,10 +1756,14 @@ following properties:
 :- *DESCRIPTION*
 |- change
 :  string
-:[ The change that occurred for the binding. Currently this will only be _run_
+:[ The change that occurred for the binding, either _run_ or _release_
 |- command
 :  string
 :  The command associated with the binding
+|- notify_release
+:  boolean
+:  Present and true for _--notify-release_ bindings. The _release_ event
+   has the same binding attributes as the preceding _run_.
 |- event_state_mask
 :  array
 :  An array of strings that correspond to each modifier key for the binding

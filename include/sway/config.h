@@ -51,12 +51,14 @@ enum binding_flags {
 	BINDING_INHIBITED = 1 << 7, // keyboard only: ignore shortcut inhibitor
 	BINDING_NOREPEAT = 1 << 8, // keyboard only; do not trigger when repeating a held key
 	BINDING_EXACT = 1 << 9, // gesture only; only trigger on exact match
+	BINDING_NOTIFY_RELEASE = 1 << 10, // keyboard only; emit an IPC event at key-up
 };
 
 /**
  * A key (or mouse) binding and an associated command.
  */
 struct sway_binding {
+	struct wl_signal destroy; // observed by pending key release notifications
 	enum binding_input_type type;
 	int order;
 	char *input;
@@ -726,6 +728,8 @@ void free_switch_binding(struct sway_switch_binding *binding);
 
 void free_gesture_binding(struct sway_gesture_binding *binding);
 
+struct json_object *seat_execute_command_get_event(struct sway_seat *seat,
+		struct sway_binding *binding);
 void seat_execute_command(struct sway_seat *seat, struct sway_binding *binding);
 
 void load_swaybar(struct bar_config *bar);
