@@ -448,7 +448,7 @@ runtime.
 		for_window <criteria> move container to output <output>
 
 *bindsym* [--whole-window] [--border] [--exclude-titlebar] [--release] [--locked] \
-[--to-code] [--input-device=<device>] [--no-warn] [--no-repeat] [--inhibited] \
+[--to-code] [--input-device=<device>] [--no-warn] [--no-repeat] [--notify-release] [--inhibited] \
 [Group<1-4>+]<key combo> <command>
 	Binds _key combo_ to execute the sway command _command_ when pressed. You
 	may use XKB key names here (*wev*(1) is a good tool for discovering these).
@@ -483,6 +483,14 @@ runtime.
 	Unless the flag _--no-repeat_ is set, the command will be run
 	repeatedly when the key is held, according to the repeat
 	settings specified in the input configuration.
+
+	With _--notify-release_, one keyboard key plus optional modifiers runs the
+	command once on press. After a successful command, binding IPC subscribers
+	receive a _release_ event when that key is released, even if other keys,
+	modifiers, focus, lock state, or the active binding mode change. Removing
+	the keyboard or binding also ends the press. The release event carries the
+	original binding and executes no command. This flag implies _--no-repeat_
+	and cannot be combined with _--release_.
 
 	Bindings to keysyms are layout-dependent. This can be changed with the
 	_--to-code_ flag. In this case, the keysyms will be translated into the
@@ -519,7 +527,7 @@ runtime.
 ```
 
 	*bindcode* [--whole-window] [--border] [--exclude-titlebar] [--release] \
-[--locked] [--input-device=<device>] [--no-warn] [--no-repeat] [--inhibited] \
+[--locked] [--input-device=<device>] [--no-warn] [--no-repeat] [--notify-release] [--inhibited] \
 [Group<1-4>+]<code> <command>
 	is also available for binding with key/button codes instead of key/button names.
 
